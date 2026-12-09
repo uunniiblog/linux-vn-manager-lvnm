@@ -7,6 +7,7 @@ Notable changes for each release are listed below, newest first.
 - Update linux-rt-upscaler (flatpak version) and improve integration.
 - Add an option to list prefixes from cli.
 - Add an option to launch games from cli that are not saved in the launcher through a game path and a prefix name. Works in the same way as "Run in Prefix" where global settings like variables, dpi and additionally gamescope and linux-rt-upscaler will apply if enabled from main settings tab. https://github.com/uunniiblog/linux-vn-manager-lvnm/issues/14 
+- Simplify linux-rt-upscaler fields in settings and sidebar so it behaves same as gamescope: It will be enabled if found installed, disabled automatically if not installed.
 
 
 ## [v0.6.1]

@@ -77,10 +77,7 @@ class LauncherNativeGame(LauncherBaseGame):
             detached=self._detached_process,
         )
 
-        if (
-            self.settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False)
-            and self.game.rtUpscaler.enabled == "true"
-        ):
+        if self.game.rtUpscaler.enabled == "true":
             self._launch_linux_rt_upscaler(
                 executable_name,
                 cmdline_hint=self.game.path,

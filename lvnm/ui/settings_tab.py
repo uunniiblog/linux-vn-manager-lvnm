@@ -92,14 +92,16 @@ class SettingsTab(SettingsPage):
         # linux-rt-upscaler
         upscaler_layout = QHBoxLayout()
         self.upscaler_checkbox = QCheckBox(self.tr("Enable"))
-        self.upscaler_checkbox.setChecked(self.user_settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False))
+        upscaler_enabled = self.user_settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False)
+        if upscaler_enabled and not config.RT_UPSCALING_INSTALLED:
+            self.user_settings.set(config.USER_CONF_RT_UPSCALER_ENABLED, False)
+        self.upscaler_checkbox.setChecked(upscaler_enabled and config.RT_UPSCALING_INSTALLED)
         self.upscaler_params = QLineEdit(self.user_settings.get(config.USER_CONF_RT_UPSCALER_PARAMS, ""))
         self.upscaler_params.setPlaceholderText(self.tr("Parameters (e.g., --profile 1080p --crop-top 19)"))
         self.upscaler_gui_btn = QPushButton(self.tr("Open GUI"))
         self.upscaler_gui_btn.setToolTip(self.tr("Open the linux-rt-upscaler configuration interface"))
         if not config.RT_UPSCALING_INSTALLED:
             self.upscaler_checkbox.setDisabled(True)
-            self.upscaler_checkbox.setCheckable(False)
             self.upscaler_params.setDisabled(True)
             self.upscaler_gui_btn.setDisabled(True)
         upscaler_layout.addWidget(self.upscaler_checkbox)

@@ -286,6 +286,9 @@ class GameSidebar(QFrame):
         self.upscale_params.setPlaceholderText("--profile 1080p --crop-top 19")
         self.gs_form.addRow(self.upscale_enabled)
         self.gs_form.addRow(self.tr("Params:"), self.upscale_params)
+        if not config.RT_UPSCALING_INSTALLED:
+            self.upscale_enabled.setDisabled(True)
+            self.upscale_params.setDisabled(True)
 
         self.platform_ui.add_widget(form, self.gs_group, requires=Feature.GAMESCOPE)
 
@@ -547,14 +550,8 @@ class GameSidebar(QFrame):
         self.gs_params.setText(card.gamescope.parameters)
 
         # linux-rt-upscaler
-        if self.user_settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False):
-            self.gs_form.setRowVisible(self.upscale_enabled, True)
-            self.gs_form.setRowVisible(self.upscale_params, True)
-            self.upscale_enabled.setChecked(card.rtUpscaler.enabled == "true")
-            self.upscale_params.setText(card.rtUpscaler.parameters)
-        else:
-            self.gs_form.setRowVisible(self.upscale_enabled, False)
-            self.gs_form.setRowVisible(self.upscale_params, False)
+        self.upscale_enabled.setChecked(config.RT_UPSCALING_INSTALLED and card.rtUpscaler.enabled == "true")
+        self.upscale_params.setText(card.rtUpscaler.parameters)
 
         # Load Prefixes
         self.combo_prefix.blockSignals(True)
@@ -720,14 +717,8 @@ class GameSidebar(QFrame):
         self.gs_params.setText(gs_default_params)
 
         # linux-rt-upscaler
-        if self.user_settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False):
-            self.gs_form.setRowVisible(self.upscale_enabled, True)
-            self.gs_form.setRowVisible(self.upscale_params, True)
-            self.upscale_enabled.setChecked(True)
-            self.upscale_params.setText(self.user_settings.get(config.USER_CONF_RT_UPSCALER_PARAMS, ""))
-        else:
-            self.gs_form.setRowVisible(self.upscale_enabled, False)
-            self.gs_form.setRowVisible(self.upscale_params, False)
+        self.upscale_enabled.setChecked(config.RT_UPSCALING_INSTALLED and self.user_settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False))
+        self.upscale_params.setText(self.user_settings.get(config.USER_CONF_RT_UPSCALER_PARAMS, ""))
 
         # Reload Prefixes to an empty selection
         self.combo_prefix.blockSignals(True)

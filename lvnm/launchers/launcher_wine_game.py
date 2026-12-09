@@ -423,7 +423,7 @@ class LauncherWineGame(LauncherBaseGame):
         logger.debug(f"Launched PID {self.process.pid} for game {self.game.path}")
 
         # Apply linux-rt-upscaler
-        if self.settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False) and self.game.rtUpscaler.enabled == "true":
+        if self.game.rtUpscaler.enabled == "true":
             self._launch_linux_rt_upscaler(os.path.basename(self.game.path))
 
         return True

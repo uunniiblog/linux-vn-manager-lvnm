@@ -80,7 +80,7 @@ class LauncherEmulatorGame(LauncherBaseGame):
         )
 
         # Apply linux-rt-upscaler
-        if not IS_WINDOWS and self.settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False) and self.game.rtUpscaler.enabled == "true":
+        if not IS_WINDOWS and self.game.rtUpscaler.enabled == "true":
             self._launch_linux_rt_upscaler(os.path.basename(self.prefix_info["path"]), cmdline_hint=self.game.path)
 
         return True

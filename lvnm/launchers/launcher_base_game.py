@@ -131,13 +131,12 @@ class LauncherBaseGame(ABC):
     def _launch_linux_rt_upscaler(self, target_process: str, cmdline_hint: str = None):
         """Calls _poll_for_window_and_execute to poll until the game window is opened then attaches linux-rt-upscaler to it."""
         upscale_params = self.game.rtUpscaler.parameters
+        upscale_path = SystemUtils.get_upscaler_path()
+        if not upscale_path:
+            logger.error("_launch_linux_rt_upscaler: linux-rt-upscaler not found. Install it with 'pipx install linux-rt-upscaler'.")
+            return
 
         def on_found(wid, title):
-            upscale_path = SystemUtils.get_upscaler_path()
-            if not upscale_path:
-                logger.error("_launch_linux_rt_upscaler: linux-rt-upscaler not found. Install it with 'pipx install linux-rt-upscaler'.")
-                return
-
             cmd = [upscale_path, "--target-title-regex", f"^{re.escape(title)}$"] + shlex.split(upscale_params)
             logger.info(f"_launch_linux_rt_upscaler: Launching linux-rt-upscaler: {shlex.join(cmd)}.")
 
