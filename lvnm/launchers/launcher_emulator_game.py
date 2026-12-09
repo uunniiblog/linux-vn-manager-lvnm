@@ -226,6 +226,9 @@ class LauncherEmulatorGame(LauncherBaseGame):
         # Flatpak does not expose the FUSE mount helper/device to the sandbox.
         # Extract to a temporary directory and running from there instead.
         self.env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+        # The AppImage runs inside LVNM's sandbox and inherits its FLATPAK_ID, which makes emulators like RPCS3
+        # think they are an unofficial Flatpak build of themselves and show a warning at every launch
+        self.env.pop("FLATPAK_ID", None)
         logger.info(f"Using AppImage extract-and-run fallback for emulator: {emulator_path}")
 
     @staticmethod
