@@ -2,6 +2,13 @@
 
 Notable changes for each release are listed below, newest first.
 
+## [v0.6.2]
+- Update libraries and dependencies used.
+- Update linux-rt-upscaler (flatpak version) and improve integration.
+- Add an option to list prefixes from cli.
+- Add an option to launch games from cli that are not saved in the launcher through a game path and a prefix name. Works in the same way as "Run in Prefix" where global settings like variables, dpi and additionally gamescope and linux-rt-upscaler will apply if enabled from main settings tab. https://github.com/uunniiblog/linux-vn-manager-lvnm/issues/14 
+
+
 ## [v0.6.1]
 - Added new option in settings to automatically increase the DPI temporaly when running wine utilities like regedit or winecfg in >1080p monitors for better visibility.
 - Fix monitor's detection in flatpak, should work good for KDE, needs testing in other DEs.

@@ -10,7 +10,7 @@ import atexit
 import tempfile
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal
-from model.game_card import GameCard, GameScope
+from model.game_card import GameCard, GameScope, RtUpscaler
 from execution_manager import ExecutionManager
 from system_utils import SystemUtils
 from launchers.launcher_base_game import LauncherBaseGame
@@ -113,11 +113,12 @@ class LauncherWineGame(LauncherBaseGame):
         logger.info(f"Network access disabled for game '{self.game.name}' using Firejail.")
         return [firejail, "--noprofile", "--net=none", *cmd]
 
-    def run_in_prefix(self, exe_path: str, prefix_name: str):
+    def run_in_prefix(self, exe_path: str, prefix_name: str, use_game_defaults: bool = False):
         """
         Bypasses JSON loading to run an arbitrary executable in a selected prefix.
         Useful for installers or utility stuff.
         Automatically applies global environment variables
+        use_game_defaults also applies the global Gamescope and linux-rt-upscaler settings.
         """
         try:
             # Manually fetch prefix info
@@ -145,8 +146,15 @@ class LauncherWineGame(LauncherBaseGame):
                     env_vars[var["key"]] = str(var["value"])
 
             self.game.envvar = env_vars
+
+            if use_game_defaults:
+                # apply_gamescope() skips it when gamescope isn't installed (config.GAMESCOPE_INSTALLED is only set by the GUI)
+                gs_enabled = self.settings.get(config.USER_CONF_GAMESCOPE_ENABLED, False)
+                self.game.gamescope = GameScope(enabled=str(gs_enabled).lower(), parameters=self.settings.get(config.USER_CONF_GAMESCOPE_PARAMS, ""))
+                upscaler_enabled = self.settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False)
+                self.game.rtUpscaler = RtUpscaler(enabled=str(upscaler_enabled).lower(), parameters=self.settings.get(config.USER_CONF_RT_UPSCALER_PARAMS, ""))
             
-            # Call same logic as run
+            # Call same logic as run, which also wraps the command with Gamescope when enabled
             self.prepare_environment()
 
             if self.is_proton:
@@ -177,6 +185,9 @@ class LauncherWineGame(LauncherBaseGame):
                 raise
             if dpi_state:
                 threading.Thread(target=self._restore_dpi_after_exit, args=(self.process, restore_dpi), daemon=True, name="lvnm-utility-dpi").start()
+
+            if self.game.rtUpscaler.enabled == "true":
+                self._launch_linux_rt_upscaler(os.path.basename(exe_path))
             return True
             
         except Exception as e:
@@ -477,6 +488,24 @@ class LauncherWineGame(LauncherBaseGame):
         except Exception as e:
             logging.error(f"Error scanning /proc: {e}")
 
+        return False
+
+    def has_prefix_processes(self) -> bool:
+        """Whether any process (Wine, Proton or their wrappers) is still running in this prefix."""
+        prefix_path = self.env.get("WINEPREFIX", "").rstrip("/")
+        # Proton runs Wine with WINEPREFIX=<prefix>/pfx/, while umu and its wrappers keep the prefix path itself
+        wanted = {f"WINEPREFIX={prefix_path}".encode(), f"WINEPREFIX={prefix_path}/pfx".encode()}
+        my_pid = str(os.getpid())
+
+        for pid_dir in Path("/proc").iterdir():
+            if not pid_dir.name.isdigit() or pid_dir.name == my_pid:
+                continue
+            try:
+                environ = (pid_dir / "environ").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if any(entry.rstrip(b"/") in wanted for entry in environ):
+                return True
         return False
 
     def stop(self, running_prefix_count = 1):

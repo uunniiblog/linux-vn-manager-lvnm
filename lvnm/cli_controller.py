@@ -1,12 +1,15 @@
+import os
 import logging
 import sys
 import time
 import signal
 import config
 from datetime import datetime
+from pathlib import Path
 from PySide6.QtCore import QObject, QCoreApplication, QTimer, QEventLoop
 from launchers.launcher_factory import create_launcher
 from game_manager import GameManager
+from prefix_manager import PrefixManager
 from settings_manager import SettingsManager
 from timetracker.tracking_controller import TrackingController
 from savedata_manager import SavedataManager
@@ -26,7 +29,13 @@ class CliController(QObject):
         self._is_exiting = False
     
     def handle_args(self, args):
-        if args.run:
+        if args.list_prefixes:
+            self.list_prefixes()
+
+        elif args.run and args.prefix:
+            self.headless_run_path(args.prefix, args.run, args.steam)
+
+        elif args.run:
             self.headless_run(args.run, args.steam)
             
         elif args.timetrack:
@@ -34,6 +43,79 @@ class CliController(QObject):
         
         logging.shutdown()
         sys.exit(0)
+
+    @staticmethod
+    def list_prefixes():
+        """Prints the Wine/Proton prefixes usable with --prefix as a table: name, type and runner."""
+        # Same prefixes and order as the "Run in prefix" dialog
+        prefixes = list(reversed(PrefixManager.get_prefix_json().items()))
+        if not prefixes:
+            print("No prefixes found. Create one in the Prefixes tab first.")
+            return
+
+        rows = []
+        for name, info in prefixes:
+            runner = info.get("runner", "")
+            # Runner folder names are the version label
+            label = Path(runner).name if runner else "-"
+            if runner and not os.path.isdir(runner):
+                label += " (missing)"
+            rows.append((name, info.get("type", ""), label))
+
+        name_width = max(len("PREFIX"), *(len(row[0]) for row in rows))
+        type_width = max(len("TYPE"), *(len(row[1]) for row in rows))
+        print(f"{'PREFIX':<{name_width}}  {'TYPE':<{type_width}}  RUNNER")
+        for name, prefix_type, label in rows:
+            print(f"{name:<{name_width}}  {prefix_type:<{type_width}}  {label}")
+
+    def headless_run_path(self, prefix_name: str, game_path: str, is_steam: bool = False):
+        """Runs an executable in a Wine/Proton prefix without a game entry, calls "Run in prefix" button."""
+        if prefix_name not in PrefixManager.get_prefix_json():
+            logger.error(f"Prefix '{prefix_name}' not found. Use --list-prefixes to see the available prefixes.")
+            return
+
+        game_path = os.path.abspath(os.path.expanduser(game_path))
+        if not os.path.isfile(game_path):
+            logger.error(f"Executable '{game_path}' not found.")
+            return
+
+        from launchers.launcher_wine_game import LauncherWineGame
+        runner = LauncherWineGame(Path(game_path).stem, is_steam=is_steam)
+
+        app = QCoreApplication.instance() or QCoreApplication(sys.argv)
+        signal_exit_code = 0
+
+        # Exit normally so dpi settings are restored
+        # The game runs in its own session and keeps running
+        def on_signal(signum, frame):
+            nonlocal signal_exit_code
+            signal_exit_code = 128 + signum
+            app.quit()
+
+        runner.run_in_prefix(game_path, prefix_name, use_game_defaults=True)
+        # After launching: the desktop window tracker started for linux-rt-upscaler installs its own handlers that exit with code 0
+        signal.signal(signal.SIGINT, on_signal)
+        signal.signal(signal.SIGTERM, on_signal)
+
+        # Wait from Qt's event loop instead of blocking: the desktop window tracking that linux-rt-upscaler uses to find the game window
+        # (KWin script, GNOME extension...) delivers its events through it. The timer also lets Python handle the signals above.
+        # Game launchers hand off to the real game and exit, and Proton's runinprefix returns right away through start.exe,
+        # so keep waiting until nothing runs in the prefix anymore (Wine's background services leave a few seconds after the game)
+        def check_prefix():
+            if runner.process.poll() is None or runner.has_prefix_processes():
+                return
+            logger.info(f"Prefix '{prefix_name}' is no longer in use, exiting.")
+            app.quit()
+
+        self.monitor_timer = QTimer()
+        self.monitor_timer.timeout.connect(check_prefix)
+        self.monitor_timer.start(2000)
+        app.exec()
+
+        if signal_exit_code:
+            logger.info(f"Interrupted, leaving the programs in prefix '{prefix_name}' running.")
+            sys.exit(signal_exit_code)
+        logger.info(f"{Path(game_path).name} exited with code {runner.process.returncode}")
 
     def headless_run(self, game, is_steam=False):
         runner = create_launcher(game, is_steam=is_steam)
