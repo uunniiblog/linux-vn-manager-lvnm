@@ -45,6 +45,7 @@ ensure_ref org.freedesktop.Platform.VulkanLayer.MangoHud//25.08
 "${builder[@]}" \
     --user \
     --force-clean \
+    --ccache \
     --install \
     --install-deps-from=flathub \
     "$repo_root/flatpak-build" \

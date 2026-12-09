@@ -21,23 +21,26 @@ jobs:
           sudo apt-get install -y flatpak flatpak-builder
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
-      - name: Install SDK, PySide base, graphics and codecs
+      # Graphics, codec and Vulkan layer extensions are only needed at run time; users' Flatpak fetches them on install.
+      - name: Install SDK and PySide base
         run: |
           flatpak install --user --noninteractive -y flathub \
             org.kde.Platform//6.11 \
             org.kde.Sdk//6.11 \
-            io.qt.PySide.BaseApp//6.11 \
-            org.freedesktop.Platform.codecs-extra//25.08-extra \
-            org.freedesktop.Platform.Compat.i386//25.08 \
-            org.freedesktop.Platform.GL32.default//25.08 \
-            org.freedesktop.Platform.GL32.default//25.08-extra \
-            org.freedesktop.Platform.codecs_extra.i386//25.08-extra \
-            org.freedesktop.Platform.VulkanLayer.gamescope//25.08 \
-            org.freedesktop.Platform.VulkanLayer.MangoHud//25.08
+            io.qt.PySide.BaseApp//6.11
+
+      # Reuses unchanged modules (RetroArch, NP2kai, ...) and the ccache between runs. flatpak-builder invalidates
+      # its own cache whenever the runtime, SDK or BaseApp commit changes, so a stale Qt/PySide can't leak in.
+      - name: Restore flatpak-builder cache
+        uses: actions/cache@v4
+        with:
+          path: .flatpak-builder
+          key: flatpak-builder-${{ github.sha }}
+          restore-keys: flatpak-builder-
 
       - name: Build Flatpak repository
         run: |
-          flatpak-builder --user --force-clean --repo=flatpak-repo \
+          flatpak-builder --user --force-clean --ccache --repo=flatpak-repo \
             --install-deps-from=flathub flatpak-build \
             flatpak/io.github.uunniiblog.lvnm.yml
 

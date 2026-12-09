@@ -42,6 +42,8 @@ add-extensions:
     autodownload: false
 
 build-options:
+  no-debuginfo: true
+  strip: true
   env:
     BASEAPP_REMOVE_WEBENGINE: '1'
     BASEAPP_DISABLE_NUMPY: '1'
@@ -77,6 +79,12 @@ finish-args:
 
 cleanup-commands:
   - /app/cleanup-BaseApp.sh
+  # PySide6 development tools, headers and type stubs are never used at run time.
+  - rm -rf /app/lib/python3*/site-packages/PySide6/{assistant,balsam,balsamui,designer,linguist,lrelease,lupdate,qmlformat,qmllint,qmlls,qsb,include,typesystems,glue}
+  - rm -rf /app/lib/python3*/site-packages/shiboken6_generator*
+  - find /app/lib/python3*/site-packages/PySide6 -name '*.pyi' -delete
+  # FFmpeg bundled for QtMultimedia, which neither LVNM nor linux-rt-upscaler imports.
+  - rm -f /app/lib/python3*/site-packages/PySide6/Qt/lib/lib{avcodec,avformat,avutil,swresample,swscale}.so*
   - mkdir -p /app/lib/i386-linux-gnu
   - mkdir -p /app/lib/i386-linux-gnu/GL
   - mkdir -p /app/lib/i386-linux-gnu/codecs-extra
@@ -167,7 +175,7 @@ modules:
   - name: np2kai-libretro
     buildsystem: simple
     build-commands:
-      - make -C sdl -f Makefile.libretro platform=unix SUPPORT_NET=0 NP2KAI_VERSION=2026-08-23 NP2KAI_HASH=253ef65
+      - make -j${FLATPAK_BUILDER_N_JOBS} -C sdl -f Makefile.libretro platform=unix SUPPORT_NET=0 NP2KAI_VERSION=2026-08-23 NP2KAI_HASH=253ef65
       - install -Dm755 sdl/np2kai_libretro.so /app/lib/lvnm/libretro/np2kai_libretro.so
       - install -Dm644 LICENSE /app/share/licenses/np2kai/LICENSE
     sources:
@@ -254,6 +262,9 @@ modules:
       - install -Dm755 linux-rt-upscaler-wrapper.sh /app/bin/upscale
       - ln -s upscale /app/bin/upscale-gui
       - /app/bin/upscale --version | grep -Fqx 'upscale 1.1.4'
+    # Remove bundled discovery documents since get load the one we use internally.
+    cleanup:
+      - /lib/python3*/site-packages/googleapiclient/discovery_cache/documents
     sources:
       - type: file
         path: requirements-flatpak.txt

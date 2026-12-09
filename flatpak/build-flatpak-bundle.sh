@@ -51,6 +51,7 @@ mkdir -p "$(dirname "$output")"
 "${builder[@]}" \
     --user \
     --force-clean \
+    --ccache \
     --default-branch="$branch" \
     --repo="$ostree_repo" \
     --install-deps-from=flathub \
