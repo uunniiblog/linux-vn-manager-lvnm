@@ -159,7 +159,7 @@ class CliController(QObject):
                 if is_emulated:
                     emulator_path = runner.prefix_info["path"]
                     logger.debug(f"calling tracking controller with emulation {emulator_path}")
-                    self.tracking = TrackingController(self, emulator_path, save_interval=save_interval, afk_timer=afk_timer, emulator_hint=game_card.path, log_name=log_name)
+                    self.tracking = TrackingController(self, emulator_path, save_interval=save_interval, afk_timer=afk_timer, emulator_hint=runner.cmdline_hint, log_name=log_name)
                 else:
                     logger.debug(f"calling tracking controller with process {runner.game.path}")
                     self.tracking = TrackingController(self, runner.game.path, save_interval=save_interval, afk_timer=afk_timer)

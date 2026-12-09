@@ -45,6 +45,9 @@ class LauncherEmulatorGame(LauncherBaseGame):
             game_path = self._resolve_ps3_boot_arg(self.game.path)
 
         self.cmd = [emulator_path] + extra_args + [game_path]
+        
+        # What identifies this game in the emulator's command line, which can differ from the game path (PC-98 .cmd media, PS3 title IDs)
+        self.cmdline_hint = game_path
         self.game_dir = str(Path(emulator_path).parent)
 
         # Apply game arguments
@@ -68,7 +71,7 @@ class LauncherEmulatorGame(LauncherBaseGame):
 
         # Script
         if self.game.pre_launch_script_wait and self.game.pre_launch_script.strip():
-            self._wait_for_process_then_run_script(self.game.pre_launch_script.strip(), os.path.basename(self.prefix_info["path"]), cmdline_hint=self.game.path)
+            self._wait_for_process_then_run_script(self.game.pre_launch_script.strip(), os.path.basename(self.prefix_info["path"]), cmdline_hint=self.cmdline_hint)
         elif self.game.pre_launch_script.strip():
             self.run_external_script(self.game.pre_launch_script.strip())
 
@@ -81,7 +84,7 @@ class LauncherEmulatorGame(LauncherBaseGame):
 
         # Apply linux-rt-upscaler
         if not IS_WINDOWS and self.game.rtUpscaler.enabled == "true":
-            self._launch_linux_rt_upscaler(os.path.basename(self.prefix_info["path"]), cmdline_hint=self.game.path)
+            self._launch_linux_rt_upscaler(os.path.basename(self.prefix_info["path"]), cmdline_hint=self.cmdline_hint)
 
         return True
 

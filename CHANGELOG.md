@@ -8,7 +8,8 @@ Notable changes for each release are listed below, newest first.
 - Add an option to list prefixes from cli.
 - Add an option to launch games from cli that are not saved in the launcher through a game path and a prefix name. Works in the same way as "Run in Prefix" where global settings like variables, dpi and additionally gamescope and linux-rt-upscaler will apply if enabled from main settings tab. https://github.com/uunniiblog/linux-vn-manager-lvnm/issues/14 
 - Simplify linux-rt-upscaler fields in settings and sidebar so it behaves same as gamescope: It will be enabled if found installed, disabled automatically if not installed.
-- Remove FLATPAK_ID variable when running appimages emulators from LVNM's flatpak since the emulator is running them using normal XDG_CONFIG_HOME real native home paths. 
+- Remove FLATPAK_ID variable when running appimages emulators from LVNM's flatpak since the emulator is running them using normal XDG_CONFIG_HOME real native home paths.
+- Update PC-98 timetracking to correctly autostart with .cmd multi disk games.
 
 ## [v0.6.1]
 - Added new option in settings to automatically increase the DPI temporaly when running wine utilities like regedit or winecfg in >1080p monitors for better visibility.
