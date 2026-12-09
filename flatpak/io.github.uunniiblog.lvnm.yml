@@ -151,7 +151,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/libretro/retroarch-joypad-autoconfig.git
-        commit: 794a2f18cdb7b5c3565e75c2a663f598e3f90e24
+        commit: 0a675f2e98bd43d2eff088a2dd580797d3a8e89f
 
   - name: retroarch-keyboard-overlay
     buildsystem: simple
@@ -162,7 +162,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/libretro/common-overlays.git
-        commit: 42c21b998894
+        commit: 8cc97a529fc642ec9e40e2c2f7e7e5c53ea88428
 
   - name: np2kai-libretro
     buildsystem: simple
@@ -189,7 +189,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/uraraworks/WebNP2.git
-        commit: b23b8b7af3b130799e5ebd6478faab9b99e7aaaf
+        commit: 0fe85a59622645740dfb4cdb6abd59c8bb3c927b
 
   - name: swayidle
     buildsystem: meson
@@ -203,8 +203,8 @@ modules:
       - /share
     sources:
       - type: archive
-        url: https://github.com/swaywm/swayidle/archive/refs/tags/v1.9.0.tar.gz
-        sha256: 161f5827b8c79bc486a472d27690e98d75da6615bb2dee9f24393cbbb13af656
+        url: https://github.com/swaywm/swayidle/archive/refs/tags/v1.9.1.tar.gz
+        sha256: 846372a151e9f65bbc50e86d600fc7d7f9e494c3e2fcbc23b4d1ead9a13bcd1e
 
   - name: cabextract
     buildsystem: autotools
@@ -212,8 +212,8 @@ modules:
       - /share/man
     sources:
       - type: archive
-        url: https://deb.debian.org/debian/pool/main/c/cabextract/cabextract_1.11.orig.tar.gz
-        sha256: b5546db1155e4c718ff3d4b278573604f30dd64c3c5bfd4657cd089b823a3ac6
+        url: https://www.cabextract.org.uk/cabextract-1.12.tar.gz
+        sha256: 8f39ad5f9c076b9c62c67dea4f8649e75dcc16899a2d8122ca32ba68262cb713
 
   - name: winetricks
     buildsystem: simple
