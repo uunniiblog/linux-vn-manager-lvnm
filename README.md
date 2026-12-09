@@ -98,6 +98,25 @@ python /path/to/linux-vn-manager-lvnm/lvnm/launcher.py -r game_name
 
 Use the same name game as you have the entry named in the application. It will still use the timetracking, pre and post exit script setup, etc.
 
+
+### Headless game run with path to the application
+If you want to launch a game not added to the launcher as a game entry you can point to the exe, iso, etc path with -r and the prefix to use with -p
+
+```bash
+# From source
+python /path/to/linux-vn-manager-lvnm/lvnm/launcher.py -p protonge11_prefix -r "/path/to/VNs/game/game.exe"
+
+# From venv
+/path/to/linux-vn-manager-lvnm/venv/bin/python /path/to/linux-vn-manager-lvnm/lvnm/launcher.py -p protonge11_prefix -r "/path/to/VNs/game/game.exe"
+
+# From appimage
+/path/to/LVNM-x86_64.appimage -p protonge11_prefix -r "/path/to/VNs/game/game.exe"
+```
+
+Can also list all prefixes added to the application with -l
+
+Global settings like DPI, environment variables, gamescope or linux-rt-upscaler settings will be automatically applied if enabled in the settings tab.
+
 ### Headless timetracker 
 Run the timetracker only without running the game through the application. Useful for games running through Steam so you can still get your timetracking data within lvnm, but get achievements, steam input, etc from steam.
 
