@@ -170,7 +170,7 @@ class SystemUtils:
         config.VULKAN_INSTALLED = False
         config.UMU_RUN_INSTALLED = umu_available
         config.WINETRICKS_INSTALLED = winetricks_available
-        config.RT_UPSCALING_INSTALLED = bool(shutil.which("upscale"))
+        config.RT_UPSCALING_INSTALLED = bool(SystemUtils.get_upscaler_path())
 
     @staticmethod
     def get_software_support() -> dict:
@@ -194,7 +194,7 @@ class SystemUtils:
         gamescope_path = shutil.which("gamescope")
         umu_path = SystemUtils.get_tool_path("umu-run")
         winetricks_path = SystemUtils.get_tool_path("winetricks")
-        upscale_path = shutil.which("upscale")
+        upscale_path = SystemUtils.get_upscaler_path()
 
         # When running as AppImage, bundled tools are always available (unless build failed)
         # Fall back to system check when running from source/dev
@@ -799,6 +799,18 @@ class SystemUtils:
 
         logger.debug(f"using {tool_name} from system path")
         return tool_name
+
+    @staticmethod
+    def get_upscaler_path(command: str = "upscale") -> str | None:
+        """
+        Locates a linux-rt-upscaler command (upscale or upscale-gui).
+        The Flatpak bundles it in /app/bin; AppImage and source installs rely on the user's pipx install.
+        """
+        found = shutil.which(command)
+        if found:
+            return found
+        pipx_bin = Path(os.environ.get("PIPX_BIN_DIR") or Path.home() / ".local" / "bin") / command
+        return str(pipx_bin) if os.access(pipx_bin, os.X_OK) else None
 
     @staticmethod
     def get_launch_command(game_name: str, for_steam: bool = False):

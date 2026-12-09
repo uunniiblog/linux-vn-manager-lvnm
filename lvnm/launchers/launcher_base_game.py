@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import shlex
 import shutil
@@ -14,6 +15,7 @@ from model.game_card import GameCard
 from execution_manager import ExecutionManager
 from prefix_manager import PrefixManager
 from settings_manager import SettingsManager
+from system_utils import SystemUtils
 
 logger = logging.getLogger(__name__)
 
@@ -127,15 +129,24 @@ class LauncherBaseGame(ABC):
         self._poll_for_window_and_execute(target_process, on_found, cmdline_hint=cmdline_hint, fallback_check=fallback_check, label="pre_launch_script_wait")
 
     def _launch_linux_rt_upscaler(self, target_process: str, cmdline_hint: str = None):
-        """Calls _poll_for_window_and_execute to poll until the game window is opened then run linux-rt-upscaler over its title."""
+        """Calls _poll_for_window_and_execute to poll until the game window is opened then attaches linux-rt-upscaler to it."""
         upscale_params = self.game.rtUpscaler.parameters
 
         def on_found(wid, title):
-            cmd = ["upscale", "-t", title, "--target-delay", "1"] + shlex.split(upscale_params)
-            logger.info(f"_launch_linux_rt_upscaler: Launching linux-rt-upscaler: {shlex.join(cmd)}.")
-            ExecutionManager.run_detached(cmd, self.env, cwd=self.game_dir, suppress_stdout=False)
+            upscale_path = SystemUtils.get_upscaler_path()
+            if not upscale_path:
+                logger.error("_launch_linux_rt_upscaler: linux-rt-upscaler not found. Install it with 'pipx install linux-rt-upscaler'.")
+                return
 
-        self._poll_for_window_and_execute(target_process, on_found, cmdline_hint=cmdline_hint, label="launch_linux_rt_upscaler",)
+            cmd = [upscale_path, "--target-title-regex", f"^{re.escape(title)}$"] + shlex.split(upscale_params)
+            logger.info(f"_launch_linux_rt_upscaler: Launching linux-rt-upscaler: {shlex.join(cmd)}.")
+
+            proc = ExecutionManager.run(cmd, self.env, wait=False, cwd=self.game_dir, log_callback=self._add_log_line, detached=True)
+            exit_code = proc.wait()
+            if exit_code != 0:
+                logger.error(f"_launch_linux_rt_upscaler: linux-rt-upscaler exited with code {exit_code}, see the game log for its output.")
+
+        self._poll_for_window_and_execute(target_process, on_found, cmdline_hint=cmdline_hint, label="launch_linux_rt_upscaler")
 
     def _poll_for_window_and_execute(self, target_process: str, on_found, cmdline_hint: str = None, 
             max_attempts: int = 20, poll_interval: float = 2.0, fallback_check=None, label: str = "poll"):

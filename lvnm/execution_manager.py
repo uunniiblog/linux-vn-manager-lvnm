@@ -1,3 +1,4 @@
+import re
 import sys
 import subprocess
 import threading
@@ -14,6 +15,9 @@ class ExecutionManager:
     FILTERED_PATTERNS = [
         "err:font:alloc_font_handle out of realized font handles", # Textractor million line spam
     ]
+
+    # Terminal color codes
+    ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
     
     @staticmethod
     def _get_verbosity_env(base_env: dict) -> dict:
@@ -97,7 +101,7 @@ class ExecutionManager:
                         # CP932 (Shift-JIS) for some wine cases
                         decoded_line = line.decode('cp932', errors='replace')
 
-                    stripped = decoded_line.strip()
+                    stripped = ExecutionManager.ANSI_ESCAPE_RE.sub("", decoded_line).strip()
 
                     # Filter wine logs
                     if any(pattern in stripped for pattern in ExecutionManager.FILTERED_PATTERNS):
@@ -162,7 +166,7 @@ class ExecutionManager:
                         decoded_line = line.decode("utf-8")
                     except UnicodeDecodeError:
                         decoded_line = line.decode("cp932", errors="replace")
-                    stripped = decoded_line.strip()
+                    stripped = ExecutionManager.ANSI_ESCAPE_RE.sub("", decoded_line).strip()
                     if settings.get(config.USER_CONF_LOGS_WINE, True):
                         logger.info(stripped)
                     if log_callback:
@@ -204,29 +208,25 @@ class ExecutionManager:
             logger.error(f"Failed to launch detached process '{shlex.join(cmd)}': {e}")
             return None
 
-        def _log_startup_output(stdout_output, stderr_output):
+        def _log_output(stdout_output, stderr_output):
             if not suppress_stdout and stdout_output and stdout_output.strip():
-                logger.info(f"Detached process startup output: {stdout_output.strip()}")
+                logger.info(f"Detached process {proc.pid} output: {stdout_output.strip()}")
             if stderr_output and stderr_output.strip():
-                logger.debug(f"Detached process startup stderr: {stderr_output.strip()}")
+                logger.debug(f"Detached process {proc.pid} stderr: {stderr_output.strip()}")
 
         try:
             stdout_output, stderr_output = proc.communicate(timeout=startup_grace)
-            _log_startup_output(stdout_output, stderr_output)
+            _log_output(stdout_output, stderr_output)
 
             if proc.returncode != 0:
                 logger.error(f"run_detached exited during startup (exit code {proc.returncode}): {(stderr_output or '').strip()}")
 
-        except subprocess.TimeoutExpired as e:
-            # Still running, log whatever startup output was captured before the timeout
-            _log_startup_output(e.stdout, e.stderr)
-
-            # Reap this process once it eventually exits, otherwise linux-rt-upscaler stays as a ghost process open until the launcher is closed
+        except subprocess.TimeoutExpired:
+            # Still running: keep draining its pipes until it exits, which also reaps it so it doesn't stay as a zombie.
+            # Only waiting would leave the pipes unread, and once one fills up the process blocks on its next write.
             def _reap():
-                try:
-                    proc.wait()
-                except Exception:
-                    pass
+                stdout_output, stderr_output = proc.communicate()
+                _log_output(stdout_output, stderr_output)
             threading.Thread(target=_reap, daemon=True, name=f"reap-{proc.pid}").start()
 
 

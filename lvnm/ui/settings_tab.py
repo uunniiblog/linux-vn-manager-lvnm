@@ -475,9 +475,9 @@ class SettingsTab(SettingsPage):
     def _open_upscaler_gui(self):
         """Open the bundled or system linux-rt-upscaler GUI."""
         try:
-            ExecutionManager.run(["upscale-gui"], SystemUtils.get_clean_env(), wait=False, detached=True)
+            ExecutionManager.run([SystemUtils.get_upscaler_path("upscale-gui") or "upscale-gui"], SystemUtils.get_clean_env(), wait=False, detached=True)
         except OSError as error:
-            logger.error("Failed to open linux-rt-upscaler GUI: %s", error)
+            logger.error(f"Failed to open linux-rt-upscaler GUI: {error}")
             QMessageBox.warning(self, self.tr("Unable to Open GUI"),
                 self.tr("linux-rt-upscaler GUI could not be started:\n{}").format(error))
 

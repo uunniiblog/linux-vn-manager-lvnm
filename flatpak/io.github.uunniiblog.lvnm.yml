@@ -261,7 +261,7 @@ modules:
       - mv /app/bin/upscale-gui /app/libexec/linux-rt-upscaler/upscale-gui
       - install -Dm755 linux-rt-upscaler-wrapper.sh /app/bin/upscale
       - ln -s upscale /app/bin/upscale-gui
-      - /app/bin/upscale --version | grep -Fqx 'upscale 1.1.4'
+      - /app/bin/upscale --version | grep -Fqx 'upscale 1.1.7.post3'
     # Remove bundled discovery documents since get load the one we use internally.
     cleanup:
       - /lib/python3*/site-packages/googleapiclient/discovery_cache/documents

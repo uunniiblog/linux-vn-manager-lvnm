@@ -5,4 +5,4 @@ requests==2.34.2
 python-xlib==0.33
 google-api-python-client==2.204.0
 google-auth==2.63.4
-linux-rt-upscaler==1.1.4
+linux-rt-upscaler==1.1.7.post3
