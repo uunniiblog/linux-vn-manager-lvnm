@@ -1,7 +1,7 @@
 import config
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QTreeWidget,
-    QTreeWidgetItem, QStackedWidget, QSplitter, QApplication
+    QTreeWidgetItem, QStackedWidget, QSplitter, QApplication, QProgressDialog
 )
 from PySide6.QtCore import QEvent, Qt, QSettings, QByteArray, QTimer
 from ui.game_tab import GameTab
@@ -12,6 +12,8 @@ from ui.theme_manager import ThemeManager
 from sdl_gamepad_backend import SDLGamepadBackend
 from ui.platform_ui import PlatformUi
 from platform_profile import CURRENT_PLATFORM, Feature, PlatformProfile
+from game_process_manager import GameProcessManager
+from launchers.launcher_wine_game import umu_runtime_events
 
 class MainWindow(QMainWindow):
     SETTINGS_FILE = config.UI_SETTINGS
@@ -33,6 +35,12 @@ class MainWindow(QMainWindow):
         self.theme_manager = ThemeManager(self.settings)
 
         self.gamepad_backend = SDLGamepadBackend(self)
+
+        # Progress popup while umu downloads Steam's runtime on a game's first Proton launch
+        self._runtime_progress = {}
+        umu_runtime_events.setup_started.connect(self._show_runtime_progress)
+        umu_runtime_events.setup_finished.connect(self._hide_runtime_progress)
+        GameProcessManager.get_instance().game_stopped.connect(self._hide_runtime_progress)
 
         # Root stack keeps the existing desktop UI and controller UI separate
         self.ui_stack = QStackedWidget()
@@ -297,6 +305,24 @@ class MainWindow(QMainWindow):
     def _create_about_tab(self):
         from ui.about_tab import AboutTab
         return AboutTab(platform=self.platform)
+
+    def _show_runtime_progress(self, name):
+        if name in self._runtime_progress:
+            return
+        dialog = QProgressDialog(self.tr("Downloading and setting up Steam Runtime..."), "", 0, 0, self)
+        dialog.setWindowTitle(self.tr("Preparing game runtime"))
+        dialog.setCancelButton(None)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setWindowModality(Qt.NonModal)
+        self._runtime_progress[name] = dialog
+        dialog.show()
+
+    def _hide_runtime_progress(self, name):
+        dialog = self._runtime_progress.pop(name, None)
+        if dialog is not None:
+            dialog.close()
+            dialog.deleteLater()
 
     def closeEvent(self, event):
         """
