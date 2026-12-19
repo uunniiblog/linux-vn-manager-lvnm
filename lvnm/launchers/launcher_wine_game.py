@@ -39,7 +39,7 @@ class LauncherWineGame(LauncherBaseGame):
         if self.is_steam:
             logging.info("Steam launch detected: Remvoing LC_ALL...")
             # Adjust this since it fucks with jp paths
-            self.env.pop("LC_ALL")
+            self.env.pop("LC_ALL", None)
             
         self.env["WINEPREFIX"] = self.prefix_info["path"]
         self.env["PWD"] = self.prefix_info["path"]
