@@ -5,13 +5,13 @@ from PySide6.QtWidgets import (
     QMenu, QDialog, QPlainTextEdit, QPushButton,
     QLineEdit, QMessageBox, QFileDialog
 )
-from PySide6.QtGui import QPixmap
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QImageReader, QPixmap
+from PySide6.QtCore import Qt, Signal, QTimer, QSize
 from pathlib import Path
 from game_manager import GameManager
 from system_utils import SystemUtils
 from game_process_manager import GameProcessManager
-from launchers.launcher_wine_game import LauncherWineGame
+from platform_profile import CURRENT_PLATFORM, Feature, IS_WINDOWS, PlatformProfile
 from prefix_manager import PrefixManager
 from timetracker.log_manager import LogManager
 from settings_manager import SettingsManager
@@ -26,16 +26,21 @@ class GameListItem(QWidget):
     requestRun = Signal(object)
     requestStop = Signal(object)
     requestRefresh = Signal(object)
+    requestGameUpdated = Signal(object)
     requestExport = Signal(object)
+    requestManageImages = Signal(object)
+    requestAdvancedSettings = Signal(object)
     requestCloseSidebar = Signal()
 
-    def __init__(self, game_card, zoom_factor=1.0, parent=None):
+    def __init__(self, game_card, zoom_factor=1.0, parent=None, platform: PlatformProfile = CURRENT_PLATFORM, total_seconds=None):
         super().__init__(parent)
+        self.platform = platform
         self.user_settings = SettingsManager()
         self.process_manager = GameProcessManager.get_instance()
         self.setMouseTracking(True)
         self.zoom = zoom_factor
         self.game_card = game_card
+        self._cover_signature = None
         self.log_manager = LogManager() 
         self.selected = False
         self._hovered = False
@@ -103,7 +108,7 @@ class GameListItem(QWidget):
         layout.addLayout(stats_layout)
 
         # --- INITIAL DATA FILL ---
-        self.update_ui(game_card)
+        self.update_ui(game_card, total_seconds=total_seconds)
 
     def enterEvent(self, event):
         if not self.selected:
@@ -123,7 +128,7 @@ class GameListItem(QWidget):
         self.style().unpolish(self)
         self.style().polish(self)
 
-    def update_ui(self, game_card):
+    def update_ui(self, game_card, total_seconds=None):
         """The 'Hot-Swap' method that updates only the data-driven parts."""
         self.game_card = game_card
         
@@ -137,8 +142,9 @@ class GameListItem(QWidget):
         self.date_label.setText(last_played)
 
         # Get total playtime
-        log_file = self.log_manager.get_log_name_from_path(game_card)
-        total_seconds = self.log_manager.get_total_app_playtime(log_file)
+        if total_seconds is None:
+            log_file = self.log_manager.get_log_name_from_path(game_card)
+            total_seconds = self.log_manager.get_total_app_playtime(log_file)
         if total_seconds > 60:
             time_str = self._format_total_time(total_seconds)
             self.time_label.setText(time_str)
@@ -153,8 +159,21 @@ class GameListItem(QWidget):
 
         # Update Cover
         local_cover = SystemUtils.get_cover_path(game_card.cover_path, game_card.vndb)
+        try:
+            cover_stat = Path(local_cover).stat() if local_cover else None
+            cover_signature = (local_cover, cover_stat.st_mtime_ns, cover_stat.st_size) if cover_stat else None
+        except OSError:
+            cover_signature = None
+        if cover_signature == self._cover_signature:
+            return
+        self._cover_signature = cover_signature
         if local_cover:
-            pix = QPixmap(local_cover)
+            reader = QImageReader(local_cover)
+            image_size = reader.size()
+            if image_size.isValid():
+                image_size.scale(QSize(self.cover_w, self.cover_h), Qt.KeepAspectRatioByExpanding)
+                reader.setScaledSize(image_size)
+            pix = QPixmap.fromImageReader(reader)
             if not pix.isNull():
                 scaled = pix.scaled(
                     self.cover_w, self.cover_h,
@@ -164,6 +183,8 @@ class GameListItem(QWidget):
                 x = (scaled.width() - self.cover_w) // 2
                 y = (scaled.height() - self.cover_h) // 2
                 self.cover.setPixmap(scaled.copy(x, y, self.cover_w, self.cover_h))
+            else:
+                self.cover.clear()
         else:
             self.cover.clear()
 
@@ -192,6 +213,8 @@ class GameListItem(QWidget):
 
         act_log = menu.addAction(self.tr("Show Logs"))
         act_open = menu.addAction(self.tr("Open Sidebar"))
+        act_advanced = menu.addAction(self.tr("Advanced Settings")) if self.platform.supports(Feature.ADVANCED_SETTINGS) else None
+        act_images = menu.addAction(self.tr("Manage Images"))
         act_browse = menu.addAction(self.tr("Browse Files"))
         act_refresh = menu.addAction(self.tr("Refresh List"))
 
@@ -224,7 +247,9 @@ class GameListItem(QWidget):
             menu.addSeparator()
 
         act_shortcut = menu.addAction(self.tr("Desktop Shortcut"))
-        act_steam = menu.addAction(self.tr("Steam Shortcut"))
+        act_steam = None
+        if self.platform.supports(Feature.STEAM_SHORTCUTS):
+            act_steam = menu.addAction(self.tr("Steam Shortcut"))
         menu.addSeparator()
         act_export = menu.addAction(self.tr("Export"))
         act_dup = menu.addAction(self.tr("Duplicate"))
@@ -248,6 +273,12 @@ class GameListItem(QWidget):
 
         elif action == act_open:
             self.requestOpen.emit(self.game_card)
+
+        elif action == act_advanced:
+            self.requestAdvancedSettings.emit(self.game_card)
+
+        elif action == act_images:
+            self.requestManageImages.emit(self.game_card)
 
         elif action == act_browse:
             self.browse_game(self.game_card.path)
@@ -293,6 +324,7 @@ class GameListItem(QWidget):
             self.add_to_steam()
 
     def open_texthooker(self, texthooker_path):
+        from launchers.launcher_wine_game import LauncherWineGame
         runner = LauncherWineGame("texthook")
         if texthooker_path:
             try:
@@ -342,6 +374,7 @@ class GameListItem(QWidget):
             QMessageBox.critical(self, self.tr("Error"), self.tr(str(e)))
 
     def run_in_prefix(self, command: str):
+        from launchers.launcher_wine_game import LauncherWineGame
         runner = LauncherWineGame("UtilityMode")
         try:
             runner.run_in_prefix(command, self.game_card.prefix)
@@ -349,6 +382,7 @@ class GameListItem(QWidget):
             QMessageBox.critical(self, self.tr("Error"), self.tr(str(e)))
 
     def run_bash(self):
+        from launchers.launcher_wine_game import LauncherWineGame
         runner = LauncherWineGame("UtilityMode")
         try:
             runner.open_terminal(self.game_card.prefix)
@@ -365,19 +399,21 @@ class GameListItem(QWidget):
         try:
             SystemUtils.create_desktop_shortcut(self.game_card.name, self.game_card.cover_path)
         except FileNotFoundError:
-            default_name = f"lvnm-{self.game_card.name}.desktop"
+            extension = ".cmd" if IS_WINDOWS else ".desktop"
+            default_name = f"lvnm-{self.game_card.name}{extension}"
             default_path = str(Path.home() / default_name)
+            file_filter = self.tr("Windows Command Launcher (*.cmd)") if IS_WINDOWS else self.tr("Desktop Entry (*.desktop)")
             file_path, _ = QFileDialog.getSaveFileName(
                 self,
                 self.tr("Save shortcut as"),
                 default_path,
-                self.tr("Desktop Entry (*.desktop)")
+                file_filter
             )
             if not file_path:
                 return
 
-            if not file_path.endswith(".desktop"):
-                file_path += ".desktop"
+            if not file_path.lower().endswith(extension):
+                file_path += extension
 
             try:
                 SystemUtils.create_desktop_shortcut(self.game_card.name, self.game_card.cover_path, target_path=file_path)
@@ -409,7 +445,7 @@ class GameListItem(QWidget):
         else:
             self.game_card.label = ""
         GameManager.update_game(self.game_card.name, self.game_card.to_dict())
-        self.requestRefresh.emit(self.game_card)
+        self.requestGameUpdated.emit(self.game_card)
 
     def _format_total_time(self, seconds):
         """Custom formatter: 10h 50m or 30m"""

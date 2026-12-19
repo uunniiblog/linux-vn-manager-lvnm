@@ -4,8 +4,13 @@ import json
 import config
 import subprocess
 import logging
+import re
+import threading
+import atexit
+import tempfile
 from pathlib import Path
-from model.game_card import GameCard, GameScope
+from PySide6.QtCore import QObject, Signal
+from model.game_card import GameCard, GameScope, RtUpscaler
 from execution_manager import ExecutionManager
 from system_utils import SystemUtils
 from launchers.launcher_base_game import LauncherBaseGame
@@ -13,6 +18,7 @@ from launchers.launcher_base_game import LauncherBaseGame
 logger = logging.getLogger(__name__)
 
 class LauncherWineGame(LauncherBaseGame):
+    _dpi_registry_key = r"HKCU\Control Panel\Desktop"
     #PREFIXES_DATA = Path(config.PREFIXES_DATA)
     #GAME_DATA = Path(config.GAMES_DATA)
 
@@ -21,6 +27,7 @@ class LauncherWineGame(LauncherBaseGame):
         self.is_steam = is_steam
         self.umu_path = None
         self.is_proton = False
+        self.network_isolation_fds = ()
 
     def prepare_environment(self):
         """Builds the environment and the final command list."""
@@ -74,12 +81,44 @@ class LauncherWineGame(LauncherBaseGame):
         self.cmd = self.apply_pre_launch_args(self.cmd)
         # Apply Gamescope Wrapper
         self.cmd = self.apply_gamescope(self.cmd)
+        # Disable network access option
+        self.cmd = self.apply_network_isolation(self.cmd)
 
-    def run_in_prefix(self, exe_path: str, prefix_name: str):
+    def apply_network_isolation(self, cmd: list) -> list:
+        """Run the final game command without network access when supported."""
+        for descriptor in getattr(self, "network_isolation_fds", ()):
+            os.close(descriptor)
+        self.network_isolation_fds = ()
+        
+        if not getattr(self.game, "disable_network", False):
+            return cmd
+
+        if SystemUtils.get_runtime_type() == "flatpak":
+            spawn_env = ExecutionManager._get_verbosity_env(self.env)
+            environment = b"\0".join(os.fsencode(f"{key}={value}") for key, value in spawn_env.items()) + b"\0"
+            environment_fd = os.memfd_create("lvnm-flatpak-environment", flags=0)
+            with os.fdopen(environment_fd, "wb", closefd=False) as environment_file:
+                environment_file.write(environment)
+            os.lseek(environment_fd, 0, os.SEEK_SET)
+            os.set_inheritable(environment_fd, True)
+            self.network_isolation_fds = (environment_fd,)
+            logger.info(f"Network access disabled for game '{self.game.name}' using Flatpak.")
+            return ["flatpak-spawn", "--no-network", "--watch-bus", f"--env-fd={environment_fd}", *cmd]
+
+        firejail = SystemUtils.get_firejail_path()
+        if firejail is None:
+            logger.warning(f"Network isolation was requested for '{self.game.name}', but Firejail is not installed. Launching without network isolation.")
+            return cmd
+
+        logger.info(f"Network access disabled for game '{self.game.name}' using Firejail.")
+        return [firejail, "--noprofile", "--net=none", *cmd]
+
+    def run_in_prefix(self, exe_path: str, prefix_name: str, use_game_defaults: bool = False):
         """
         Bypasses JSON loading to run an arbitrary executable in a selected prefix.
         Useful for installers or utility stuff.
         Automatically applies global environment variables
+        use_game_defaults also applies the global Gamescope and linux-rt-upscaler settings.
         """
         try:
             # Manually fetch prefix info
@@ -107,20 +146,155 @@ class LauncherWineGame(LauncherBaseGame):
                     env_vars[var["key"]] = str(var["value"])
 
             self.game.envvar = env_vars
+
+            if use_game_defaults:
+                # apply_gamescope() skips it when gamescope isn't installed (config.GAMESCOPE_INSTALLED is only set by the GUI)
+                gs_enabled = self.settings.get(config.USER_CONF_GAMESCOPE_ENABLED, False)
+                self.game.gamescope = GameScope(enabled=str(gs_enabled).lower(), parameters=self.settings.get(config.USER_CONF_GAMESCOPE_PARAMS, ""))
+                upscaler_enabled = self.settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False)
+                self.game.rtUpscaler = RtUpscaler(enabled=str(upscaler_enabled).lower(), parameters=self.settings.get(config.USER_CONF_RT_UPSCALER_PARAMS, ""))
             
-            # Call same logic as run
+            # Call same logic as run, which also wraps the command with Gamescope when enabled
             self.prepare_environment()
 
             if self.is_proton:
                 self.env["PROTON_VERB"] = "runinprefix"
 
-            self._log_run_command(Path(self.prefix_info["runner"]))
-            self.process = ExecutionManager.run(self.cmd, self.env, wait=False, cwd=self.game_dir)
+            # Automatically modify DPI according to monitor's resolution
+            dpi_state = self._set_temporary_utility_dpi() if self.settings.get(config.USER_CONF_AUTO_DPI_UTILITIES, False) else None
+            if dpi_state:
+                cleanup_lock = threading.Lock()
+                cleaned_up = False
+
+                def restore_dpi():
+                    nonlocal cleaned_up
+                    with cleanup_lock:
+                        if cleaned_up:
+                            return
+                        cleaned_up = True
+                        self._restore_utility_dpi(*dpi_state)
+                        atexit.unregister(restore_dpi)
+
+                atexit.register(restore_dpi)
+            try:
+                self._log_run_command(Path(self.prefix_info["runner"]))
+                self.process = ExecutionManager.run(self.cmd, self.env, wait=False, cwd=self.game_dir)
+            except Exception:
+                if dpi_state:
+                    restore_dpi()
+                raise
+            if dpi_state:
+                threading.Thread(target=self._restore_dpi_after_exit, args=(self.process, restore_dpi), daemon=True, name="lvnm-utility-dpi").start()
+
+            if self.game.rtUpscaler.enabled == "true":
+                self._launch_linux_rt_upscaler(os.path.basename(exe_path))
             return True
             
         except Exception as e:
             logging.error(f"Run in prefix failed: {e}")
             raise RuntimeError(f"Run in prefix failed: {e}")
+
+    def _utility_registry_command(self, *args):
+        if self.is_proton:
+            reg_exe = Path(self.prefix_info["path"]) / "drive_c" / "windows" / "system32" / "reg.exe"
+            return [self.umu_path, str(reg_exe), *args]
+        return [self.env["WINE"], "reg", *args]
+
+    def _query_utility_dpi(self):
+        if self.is_proton:
+            drive_c = Path(self.prefix_info["path"]) / "drive_c"
+            with tempfile.TemporaryDirectory(prefix=".lvnm-dpi-", dir=drive_c) as temp_dir:
+                export_path = Path(temp_dir) / "desktop.reg"
+                windows_path = f"C:\\{Path(temp_dir).name}\\desktop.reg"
+                result = subprocess.run(self._utility_registry_command("export", self._dpi_registry_key, windows_path), env=self.env,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                if result.returncode or not export_path.exists():
+                    raise RuntimeError("Unable to export the prefix DPI registry key")
+                response = export_path.read_text(encoding="utf-16")
+
+            in_desktop_key = False
+            for line in response.splitlines():
+                if line.startswith("["):
+                    in_desktop_key = line.casefold() == r"[HKEY_CURRENT_USER\Control Panel\Desktop]".casefold()
+                elif in_desktop_key:
+                    match = re.fullmatch(r'"LogPixels"=dword:([0-9a-fA-F]{8})', line)
+                    if match:
+                        return int(match.group(1), 16)
+            return None
+
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run(
+                self._utility_registry_command("query", self._dpi_registry_key, "/v", "LogPixels"),
+                env=self.env, stdout=output, stderr=subprocess.STDOUT, timeout=15
+            )
+            output.seek(0)
+            response = output.read().decode("utf-8", errors="replace")
+
+        if result.returncode:
+            return None
+
+        match = re.search(r"\bLogPixels\s+REG_DWORD\s+(0x[0-9a-fA-F]+|\d+)\b", response, re.IGNORECASE)
+        if not match:
+            raise RuntimeError(f"Unable to read the prefix DPI: {response.strip()}")
+
+        return int(match.group(1), 0)
+
+    def _write_utility_dpi(self, dpi):
+        if dpi is None:
+            cmd = self._utility_registry_command("delete", self._dpi_registry_key, "/v", "LogPixels", "/f")
+        else:
+            cmd = self._utility_registry_command("add", self._dpi_registry_key, "/v", "LogPixels", "/t", "REG_DWORD", "/d", str(dpi), "/f")
+
+        subprocess.run(cmd, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=True)
+
+    def _set_temporary_utility_dpi(self):
+        """
+        Modify DPI for 1440 and 2160p screens.
+        Revert after program closes.
+        """
+        resolution = SystemUtils.get_mainscreen_resolution()
+        if not resolution:
+            logger.warning("Auto DPI skipped because the primary monitor resolution could not be detected.")
+            return None
+        if resolution[1] <= 1080:
+            return None
+        dpi = 144 if resolution[1] < 1440 else 168
+        prefix_path = self.prefix_info["path"]
+
+        try:
+            original = self._query_utility_dpi()
+        except (OSError, subprocess.TimeoutExpired, RuntimeError, UnicodeError) as error:
+            logger.warning(f"Auto DPI skipped for prefix '{prefix_path}' because its current DPI could not be read: {error}")
+            return None
+
+        try:
+            if original == dpi:
+                return None
+            self._write_utility_dpi(dpi)
+            logger.info(f"Temporarily set prefix '{prefix_path}' DPI to {dpi} for {self.game.path}.")
+            return prefix_path, original, dpi
+        except Exception:
+            try:
+                self._write_utility_dpi(original)
+            except Exception as error:
+                logger.error(f"Failed to roll back prefix '{prefix_path}' DPI after setup error: {error}")
+            raise
+
+    def _restore_utility_dpi(self, prefix_path, original, temporary):
+        try:
+            if self._query_utility_dpi() == temporary:
+                self._write_utility_dpi(original)
+                logger.info(f"Restored prefix '{prefix_path}' DPI after utility exit.")
+            else:
+                logger.info(f"Prefix '{prefix_path}' DPI changed while the utility was open; keeping the new value.")
+        except Exception as error:
+            logger.error(f"Failed to restore prefix '{prefix_path}' DPI: {error}")
+
+    def _restore_dpi_after_exit(self, process, restore_dpi):
+        try:
+            process.wait()
+        finally:
+            restore_dpi()
 
     def run_texthooker(self, text_hooker_path: str, prefix_name: str, gamescope: GameScope, target_exe_path: str):
         """
@@ -244,11 +418,12 @@ class LauncherWineGame(LauncherBaseGame):
             self.run_external_script(self.game.pre_launch_script.strip())
 
         self._log_run_command(Path(self.prefix_info["runner"]))
-        self.process = ExecutionManager.run(self.cmd, self.env, wait=False, cwd=self.game_dir, log_callback=self._add_log_line, detached=not is_headless)
+        self.process = self._run_game_process(self.cmd, self.env, wait=False, cwd=self.game_dir, log_callback=self._add_log_line, detached=not is_headless, pass_fds=self.network_isolation_fds)
+        # self.process = ExecutionManager.run(self.cmd, self.env, wait=False, cwd=self.game_dir, log_callback=self._add_log_line, detached=not is_headless, pass_fds=self.network_isolation_fds)
         logger.debug(f"Launched PID {self.process.pid} for game {self.game.path}")
 
         # Apply linux-rt-upscaler
-        if self.settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False) and self.game.rtUpscaler.enabled == "true":
+        if self.game.rtUpscaler.enabled == "true":
             self._launch_linux_rt_upscaler(os.path.basename(self.game.path))
 
         return True
@@ -313,6 +488,24 @@ class LauncherWineGame(LauncherBaseGame):
         except Exception as e:
             logging.error(f"Error scanning /proc: {e}")
 
+        return False
+
+    def has_prefix_processes(self) -> bool:
+        """Whether any process (Wine, Proton or their wrappers) is still running in this prefix."""
+        prefix_path = self.env.get("WINEPREFIX", "").rstrip("/")
+        # Proton runs Wine with WINEPREFIX=<prefix>/pfx/, while umu and its wrappers keep the prefix path itself
+        wanted = {f"WINEPREFIX={prefix_path}".encode(), f"WINEPREFIX={prefix_path}/pfx".encode()}
+        my_pid = str(os.getpid())
+
+        for pid_dir in Path("/proc").iterdir():
+            if not pid_dir.name.isdigit() or pid_dir.name == my_pid:
+                continue
+            try:
+                environ = (pid_dir / "environ").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if any(entry.rstrip(b"/") in wanted for entry in environ):
+                return True
         return False
 
     def stop(self, running_prefix_count = 1):
@@ -427,7 +620,6 @@ class LauncherWineGame(LauncherBaseGame):
         )
         
         try:
-
             # Grab global env vars
             global_env_status = self.settings.get(config.USER_CONF_GLOBAL_VARIABLES, {})
             env_definitions = self.settings.get(config.USER_CONF_ENV_VARIABLE_LIST, config.ENV_VARIABLES)
@@ -457,11 +649,20 @@ class LauncherWineGame(LauncherBaseGame):
             logging.debug(f"Opening {term} in {self.game_dir} with game environment.")
             self.process = ExecutionManager.run(term, self.env, wait=False, cwd=self.game_dir)
             return True
-
         except Exception as e:
             logging.error(f"Failed to open terminal: {e}")
             raise RuntimeError(f"Failed to open terminal: {e}")
     
+    def _add_log_line(self, line):
+        """Check for umu's download of steam runtime"""
+        super()._add_log_line(line)
+        if not self.is_proton:
+            return
+        if any(message in line for message in ("Setting up Unified Launcher for Windows Games on Linux", "Updating steamrt", "Restoring Runtime Platform")):
+            umu_runtime_events.setup_started.emit(self.name)
+        elif re.search(r"(?:Using steamrt\d|steamrt\d(?:-arm64)? is up to date)", line):
+            umu_runtime_events.setup_finished.emit(self.name)
+
     def scrub_appimage_environment(self):
         """Remove APPIMAGE ENVIRONMENT when running a game"""
         appimage_vars = [
@@ -518,3 +719,10 @@ class LauncherWineGame(LauncherBaseGame):
             logging.debug("Execution Command:")
             logging.debug(f"   {' '.join(self.cmd)}")
             logging.debug("="*60)
+
+# Signal object to send events when umu is downloading steam runtime
+class UmuRuntimeEvents(QObject):
+    setup_started = Signal(str)
+    setup_finished = Signal(str)
+
+umu_runtime_events = UmuRuntimeEvents()

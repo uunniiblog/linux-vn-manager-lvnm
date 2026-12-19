@@ -34,9 +34,16 @@ add-extensions:
     directory: lib/extensions/vulkan/gamescope
     version: '25.08'
     autodelete: false
-    autodownload: true
+    autodownload: false
+  org.freedesktop.Platform.VulkanLayer.MangoHud:
+    directory: lib/extensions/vulkan/MangoHud
+    version: '25.08'
+    autodelete: false
+    autodownload: false
 
 build-options:
+  no-debuginfo: true
+  strip: true
   env:
     BASEAPP_REMOVE_WEBENGINE: '1'
     BASEAPP_DISABLE_NUMPY: '1'
@@ -60,20 +67,138 @@ finish-args:
   - --filesystem=/media
   - --filesystem=/mnt
   - --filesystem=/run/media
+  - --filesystem=xdg-run/hypr
   - --talk-name=org.kde.KWin
+  - --talk-name=io.github.uunniiblog.lvnm.GnomeWindowTracker
   - --talk-name=org.freedesktop.Flatpak
   - --env=LD_LIBRARY_PATH=/app/lib/i386-linux-gnu/codecs-extra/lib:/app/lib:/app/lib/i386-linux-gnu:/usr/lib/x86_64-linux-gnu/codecs-extra/lib:/usr/lib/i386-linux-gnu/codecs-extra/lib
-  - --env=PATH=/app/bin:/usr/bin:/app/lib/extensions/vulkan/gamescope/bin:/usr/lib/extensions/vulkan/gamescope/bin
+  # Wine games can request Japanese even when Flatpak did not install the Japanese subset of org.kde.Platform.Locale. Keep a small, app-bundled locale first and fall back to the runtime for every other locale.
+  - --env=LOCPATH=/app/share/lvnm/glibc-locales:/usr/lib/locale
+  - --env=PATH=/app/bin:/usr/bin:/app/lib/extensions/vulkan/gamescope/bin:/usr/lib/extensions/vulkan/gamescope/bin:/app/lib/extensions/vulkan/MangoHud/bin:/usr/lib/extensions/vulkan/MangoHud/bin
   - --env=GST_PLUGIN_SYSTEM_PATH=/app/lib/gstreamer-1.0:/app/lib32/gstreamer-1.0:/app/lib/i386-linux-gnu/codecs-extra/lib/gstreamer-1.0:/app/lib/i386-linux-gnu/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/i386-linux-gnu/codecs-extra/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0:/usr/lib/i386-linux-gnu/gstreamer-1.0
 
 cleanup-commands:
   - /app/cleanup-BaseApp.sh
+  # PySide6 development tools, headers and type stubs are never used at run time.
+  - rm -rf /app/lib/python3*/site-packages/PySide6/{assistant,balsam,balsamui,designer,linguist,lrelease,lupdate,qmlformat,qmllint,qmlls,qsb,include,typesystems,glue}
+  - rm -rf /app/lib/python3*/site-packages/shiboken6_generator*
+  - find /app/lib/python3*/site-packages/PySide6 -name '*.pyi' -delete
+  # FFmpeg bundled for QtMultimedia, which neither LVNM nor linux-rt-upscaler imports.
+  - rm -f /app/lib/python3*/site-packages/PySide6/Qt/lib/lib{avcodec,avformat,avutil,swresample,swscale}.so*
   - mkdir -p /app/lib/i386-linux-gnu
   - mkdir -p /app/lib/i386-linux-gnu/GL
   - mkdir -p /app/lib/i386-linux-gnu/codecs-extra
   - mkdir -p /app/lib/extensions/vulkan/gamescope
+  - mkdir -p /app/lib/extensions/vulkan/MangoHud
 
 modules:
+  # Enable SDL2 for controller input and the front binary for the NP2kai core.
+  # RetroArch assets, databases, shaders and online updaters are omitted.
+  - name: retroarch-pc98
+    config-opts:
+      - --disable-qt
+      - --disable-ffmpeg
+      - --disable-v4l2
+      - --disable-jack
+      - --disable-sdl
+      - --enable-sdl2
+      - --disable-vulkan
+      - --disable-dbus
+      - --disable-libretrodb
+      - --disable-video_filter
+      - --disable-dsp_filter
+      - --disable-xdelta
+      - --disable-networking
+      - --disable-networkgamepad
+      - --enable-overlay
+      - --disable-runahead
+      - --disable-online_updater
+      - --disable-update_cores
+      - --disable-update_core_info
+      - --disable-update_assets
+      - --disable-cheevos
+      - --disable-cheevos_rvz
+      - --disable-discord
+      - --disable-translate
+      - --disable-accessibility
+      - --disable-imageviewer
+      - --disable-screenshots
+      - --disable-rewind
+      - --disable-bsv_movie
+      - --enable-rgui
+      - --disable-materialui
+      - --disable-xmb
+      - --disable-ozone
+      - --disable-gfx_widgets
+    make-args:
+      - HAVE_UPDATE_ASSETS=0
+      - HAVE_UPDATE_CORE_INFO=0
+    post-install:
+      - install -d /app/libexec/lvnm-pc98 /app/share/licenses/retroarch-pc98
+      - mv /app/bin/retroarch /app/libexec/lvnm-pc98/retroarch
+      - install -Dm644 COPYING /app/share/licenses/retroarch-pc98/COPYING
+    cleanup:
+      - /bin/retroarch-cg2glsl
+      - /share/applications
+      - /share/doc
+      - /share/icons
+      - /share/man
+      - /share/pixmaps
+      - /share/retroarch
+    sources:
+      - type: git
+        url: https://github.com/libretro/RetroArch.git
+        commit: 69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576
+
+  - name: retroarch-joypad-autoconfig
+    buildsystem: simple
+    build-commands:
+      - install -d /app/share/lvnm/retroarch/autoconfig
+      - cp -a sdl2 udev /app/share/lvnm/retroarch/autoconfig/
+      - install -Dm644 COPYING /app/share/licenses/retroarch-joypad-autoconfig/COPYING
+    sources:
+      - type: git
+        url: https://github.com/libretro/retroarch-joypad-autoconfig.git
+        commit: 0a675f2e98bd43d2eff088a2dd580797d3a8e89f
+
+  - name: retroarch-keyboard-overlay
+    buildsystem: simple
+    build-commands:
+      - install -d /app/share/lvnm/retroarch/overlays/keyboards
+      - cp -a keyboards/US-101 /app/share/lvnm/retroarch/overlays/keyboards/
+      - install -Dm644 COPYING /app/share/licenses/retroarch-keyboard-overlay/COPYING
+    sources:
+      - type: git
+        url: https://github.com/libretro/common-overlays.git
+        commit: 8cc97a529fc642ec9e40e2c2f7e7e5c53ea88428
+
+  - name: np2kai-libretro
+    buildsystem: simple
+    build-commands:
+      - make -j${FLATPAK_BUILDER_N_JOBS} -C sdl -f Makefile.libretro platform=unix SUPPORT_NET=0 NP2KAI_VERSION=2026-08-23 NP2KAI_HASH=253ef65
+      - install -Dm755 sdl/np2kai_libretro.so /app/lib/lvnm/libretro/np2kai_libretro.so
+      - install -Dm644 LICENSE /app/share/licenses/np2kai/LICENSE
+    sources:
+      - type: git
+        url: https://github.com/AZO234/NP2kai.git
+        commit: 253ef651c9d5d8f6d11f9cc7326b4f05ce5c9ce4
+        disable-submodules: true
+      - type: patch
+        path: np2kai-config-initializer.patch
+        options:
+          - --binary
+
+  # font.bmp is generated from the freely distributable Shinonome font by the WebNP2 project.
+  - name: np2kai-free-font
+    buildsystem: simple
+    build-commands:
+      - install -Dm644 public/core/font.bmp /app/share/lvnm/pc98/font.bmp
+      - install -Dm644 public/core/LICENSE.NP2kai /app/share/licenses/np2kai-font/LICENSE.NP2kai
+    sources:
+      - type: git
+        url: https://github.com/uraraworks/WebNP2.git
+        commit: 0fe85a59622645740dfb4cdb6abd59c8bb3c927b
+
   - name: swayidle
     buildsystem: meson
     config-opts:
@@ -86,8 +211,8 @@ modules:
       - /share
     sources:
       - type: archive
-        url: https://github.com/swaywm/swayidle/archive/refs/tags/v1.9.0.tar.gz
-        sha256: 161f5827b8c79bc486a472d27690e98d75da6615bb2dee9f24393cbbb13af656
+        url: https://github.com/swaywm/swayidle/archive/refs/tags/v1.9.1.tar.gz
+        sha256: 846372a151e9f65bbc50e86d600fc7d7f9e494c3e2fcbc23b4d1ead9a13bcd1e
 
   - name: cabextract
     buildsystem: autotools
@@ -95,8 +220,8 @@ modules:
       - /share/man
     sources:
       - type: archive
-        url: https://deb.debian.org/debian/pool/main/c/cabextract/cabextract_1.11.orig.tar.gz
-        sha256: b5546db1155e4c718ff3d4b278573604f30dd64c3c5bfd4657cd089b823a3ac6
+        url: https://www.cabextract.org.uk/cabextract-1.12.tar.gz
+        sha256: 8f39ad5f9c076b9c62c67dea4f8649e75dcc16899a2d8122ca32ba68262cb713
 
   - name: winetricks
     buildsystem: simple
@@ -136,7 +261,10 @@ modules:
       - mv /app/bin/upscale-gui /app/libexec/linux-rt-upscaler/upscale-gui
       - install -Dm755 linux-rt-upscaler-wrapper.sh /app/bin/upscale
       - ln -s upscale /app/bin/upscale-gui
-      - /app/bin/upscale --version | grep -Fqx 'upscale 1.1.4'
+      - /app/bin/upscale --version | grep -Fqx 'upscale 1.1.7.post3'
+    # Remove bundled discovery documents since get load the one we use internally.
+    cleanup:
+      - /lib/python3*/site-packages/googleapiclient/discovery_cache/documents
     sources:
       - type: file
         path: requirements-flatpak.txt
@@ -148,6 +276,13 @@ modules:
     build-commands:
       - install -d /app/bin /app/share/lvnm /app/share/applications /app/share/metainfo /app/share/icons/hicolor/256x256/apps
       - cp -a lvnm/. /app/share/lvnm/
+      - test -f /app/share/lvnm/assets/gnome_extension/install.sh
+      - test -f /app/share/lvnm/assets/gnome_extension/lvnm-window-tracker@linux-vn-manager-lvnm/metadata.json
+      - test -f /app/share/lvnm/assets/gnome_extension/lvnm-window-tracker@linux-vn-manager-lvnm/extension.js
+      # Bundle the Japanese locale so wine works even when Flatpak has not installed it.
+      - install -d /app/share/lvnm/glibc-locales
+      - localedef --no-archive -i ja_JP -f UTF-8 /app/share/lvnm/glibc-locales/ja_JP.UTF-8
+      - test "$(LOCPATH=/app/share/lvnm/glibc-locales LANG=ja_JP.UTF-8 locale charmap)" = UTF-8
       - install -Dm755 flatpak/lvnm-wrapper.sh /app/bin/lvnm
       - install -Dm644 flatpak/io.github.uunniiblog.lvnm.desktop /app/share/applications/io.github.uunniiblog.lvnm.desktop
       - install -Dm644 flatpak/io.github.uunniiblog.lvnm.metainfo.xml /app/share/metainfo/io.github.uunniiblog.lvnm.metainfo.xml

@@ -13,11 +13,10 @@ if ! flatpak remotes --user --columns=name | grep -qx 'flathub'; then
     flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 fi
 
+# Always pull the latest commit: PySide.BaseApp is tied to the exact Qt patch release of the runtime, so building against a stale local copy produces a bundle that breaks as soon as users get the newer runtime.
 ensure_ref() {
     local ref=$1
-    if ! flatpak info "$ref" >/dev/null 2>&1; then
-        flatpak install --user --noninteractive -y flathub "$ref"
-    fi
+    flatpak install --user --or-update --noninteractive -y flathub "$ref"
 }
 
 if command -v flatpak-builder >/dev/null; then
@@ -37,6 +36,7 @@ ensure_ref org.freedesktop.Platform.GL32.default//25.08
 ensure_ref org.freedesktop.Platform.GL32.default//25.08-extra
 ensure_ref org.freedesktop.Platform.codecs_extra.i386//25.08-extra
 ensure_ref org.freedesktop.Platform.VulkanLayer.gamescope//25.08
+ensure_ref org.freedesktop.Platform.VulkanLayer.MangoHud//25.08
 
 # Mesa GL32 is installed explicitly because a locally installed application and
 # its runtime extensions come from different origins. Flatpak selects another
@@ -45,6 +45,7 @@ ensure_ref org.freedesktop.Platform.VulkanLayer.gamescope//25.08
 "${builder[@]}" \
     --user \
     --force-clean \
+    --ccache \
     --install \
     --install-deps-from=flathub \
     "$repo_root/flatpak-build" \

@@ -13,10 +13,11 @@ import urllib.request
 import threading
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QUrl, QStandardPaths
 from PySide6.QtGui import QDesktopServices
 from steam_manager import SteamManager
 from settings_manager import SettingsManager
+from platform_profile import IS_WINDOWS
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,17 @@ class SystemUtils:
         """Gathers core system, OS, and hardware information."""
         clean_env = SystemUtils.get_clean_env()
 
+        if IS_WINDOWS:
+            return {
+                "app_version": getattr(config, "VERSION", "Unknown"),
+                "os": platform.platform(),
+                "kernel": platform.release(),
+                "desktop_environment": "Windows",
+                "session_type": "Windows",
+                "cpu": platform.processor() or "Unknown CPU",
+                "gpu": "Unknown GPU",
+            }
+
         info = {
             "app_version": getattr(config, "VERSION", "Unknown"),
             "os": "Unknown Linux",
@@ -136,6 +148,13 @@ class SystemUtils:
     @staticmethod
     def init_software_config():
         """Fill system info"""
+        if IS_WINDOWS:
+            config.GAMESCOPE_INSTALLED = False
+            config.VULKAN_INSTALLED = False
+            config.UMU_RUN_INSTALLED = False
+            config.WINETRICKS_INSTALLED = False
+            config.RT_UPSCALING_INSTALLED = False
+            return
         appdir = os.environ.get("APPDIR")
 
         if appdir:
@@ -148,21 +167,34 @@ class SystemUtils:
 
         # Update the config module variables
         config.GAMESCOPE_INSTALLED = bool(shutil.which("gamescope"))
-        config.VULKAN_INSTALLED = SystemUtils._check_vulkan(SystemUtils.get_clean_env())
+        config.VULKAN_INSTALLED = False
         config.UMU_RUN_INSTALLED = umu_available
         config.WINETRICKS_INSTALLED = winetricks_available
-        config.RT_UPSCALING_INSTALLED = bool(shutil.which("upscale"))
+        config.RT_UPSCALING_INSTALLED = bool(SystemUtils.get_upscaler_path())
 
     @staticmethod
     def get_software_support() -> dict:
         """Checks for necessary binaries, tools, and libraries."""
+        if IS_WINDOWS:
+            return {
+                "vulkan_support": False,
+                "gamescope": False,
+                "gamescope_version": None,
+                "umu_run": False,
+                "umu_run_version": None,
+                "winetricks": False,
+                "winetricks_version": None,
+                "gstreamer_packages": {pkg: False for pkg in SystemUtils.GSTREAMER_PACKAGES},
+                "upscale": False,
+                "upscale_version": None,
+            }
         clean_env = SystemUtils.get_clean_env()
         appdir = os.environ.get("APPDIR")
 
         gamescope_path = shutil.which("gamescope")
         umu_path = SystemUtils.get_tool_path("umu-run")
         winetricks_path = SystemUtils.get_tool_path("winetricks")
-        upscale_path = shutil.which("upscale")
+        upscale_path = SystemUtils.get_upscaler_path()
 
         # When running as AppImage, bundled tools are always available (unless build failed)
         # Fall back to system check when running from source/dev
@@ -299,6 +331,7 @@ class SystemUtils:
             logger.debug(f"GPU         : {sys_info['gpu']}")
 
             software = SystemUtils.get_software_support()
+            config.VULKAN_INSTALLED = software["vulkan_support"]
             logger.debug("--- Software & Compatibility ---")
 
             gamescope_ver = f" (v{software['gamescope_version']})" if software.get('gamescope_version') else ""
@@ -394,11 +427,33 @@ class SystemUtils:
     @staticmethod
     def get_runtime_type() -> str:
         """Returns the runtime environment type."""
+        if IS_WINDOWS:
+            return "windows"
         if os.environ.get("FLATPAK_ID") or Path("/.flatpak-info").exists():
             return "flatpak"
         if os.environ.get("APPDIR"):
             return "appimage"
         return "dev"
+
+    @staticmethod
+    def is_desktop_environment(name: str) -> bool:
+        """Match a desktop session name such as GNOME, KDE or Gamescope."""
+        desktop = (
+            os.environ.get("XDG_CURRENT_DESKTOP")
+            or os.environ.get("XDG_SESSION_DESKTOP")
+            or os.environ.get("DESKTOP_SESSION")
+            or ""
+        )
+        return name.upper() in desktop.upper()
+
+    @staticmethod
+    def is_gnome_desktop() -> bool:
+        return SystemUtils.is_desktop_environment("GNOME")
+
+    @staticmethod
+    def get_firejail_path() -> str | None:
+        """Returns the Firejail executable path when it is installed."""
+        return shutil.which("firejail")
 
     @staticmethod
     def apply_ui_zoom(zoom_factor: float):
@@ -601,10 +656,80 @@ class SystemUtils:
         return None
 
     @staticmethod
+    def get_mainscreen_resolution_qt() -> tuple[int, int] | None:
+        """Estimate screen pixels from Qt when the compositor mode is unavailable."""
+        app = QApplication.instance()
+        screen = app.primaryScreen() if app else None
+        if not screen:
+            return None
+
+        size = screen.size()
+        scale = screen.devicePixelRatio()
+        if size.width() <= 0 or size.height() <= 0 or scale <= 0:
+            return None
+
+        resolution = round(size.width() * scale), round(size.height() * scale)
+        logger.debug(f"Qt screen estimate: {size.width()}x{size.height()} at {scale}x -> {resolution[0]}x{resolution[1]}")
+        return resolution
+
+    @staticmethod
+    def get_mainscreen_resolution_kscreen() -> tuple[int, int] | None:
+        """Read KDE's active output mode, which is independent of desktop scaling."""
+        command = ["flatpak-spawn", "--host", "kscreen-doctor", "-j"] if SystemUtils.get_runtime_type() == "flatpak" else ["kscreen-doctor", "-j"]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=5, check=True)
+            outputs = json.loads(result.stdout).get("outputs", [])
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
+            logger.debug(f"KScreen monitor lookup unavailable: {error}")
+            return None
+
+        active = [output for output in outputs if output.get("connected") and output.get("enabled", True)]
+        if not active:
+            return None
+        primary = min(active, key=lambda output: output.get("priority") or float("inf"))
+        mode = next((mode for mode in primary.get("modes", []) if mode.get("id") == primary.get("currentModeId")), None)
+        size = mode.get("size", {}) if mode else {}
+        width, height = size.get("width"), size.get("height")
+        if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+            return None
+        logger.debug(f"KScreen primary mode: {width}x{height} at scale {primary.get('scale')}")
+        return width, height
+
+    @staticmethod
+    def _parse_edid_resolution(edid_bytes: bytes) -> tuple[int, int] | None:
+        """Read the preferred pixel size from EDID's first detailed timing."""
+        if len(edid_bytes) < 72 or edid_bytes[:8] != b'\x00\xff\xff\xff\xff\xff\xff\x00':
+            return None
+        width = ((edid_bytes[58] >> 4) << 8) | edid_bytes[56]
+        height = ((edid_bytes[61] >> 4) << 8) | edid_bytes[59]
+        return (width, height) if width > 0 and height > 0 else None
+
+    @staticmethod
+    def get_mainscreen_resolution_flatpak_edid() -> tuple[int, int] | None:
+        """Read the primary output's EDID on the host when Flatpak hides sysfs."""
+        app = QApplication.instance()
+        screen = app.primaryScreen() if app else None
+        output_name = screen.name() if screen else ""
+        if not output_name or not re.fullmatch(r"[A-Za-z0-9_.-]+", output_name):
+            return None
+
+        script = 'for file in /sys/class/drm/card*-"$1"/edid; do if [ -r "$file" ]; then cat "$file"; exit 0; fi; done; exit 1'
+        try:
+            result = subprocess.run(["flatpak-spawn", "--host", "sh", "-c", script, "sh", output_name], capture_output=True, timeout=5, check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            logger.debug(f"Host EDID lookup unavailable for {output_name}: {error}")
+            return None
+
+        resolution = SystemUtils._parse_edid_resolution(result.stdout)
+        if resolution:
+            logger.debug(f"Host EDID for {output_name}: {resolution[0]}x{resolution[1]}")
+        return resolution
+
+    @staticmethod
     def get_mainscreen_resolution() -> tuple[int, int]:
         """
-        Returns the primary monitor's physical resolution by reading
-        EDID directly from the kernel sysfs.
+        Return the primary monitor's pixel resolution from EDID or display tools.
+        Flatpak tries KDE's active mode, host EDID, then a Qt estimate.
         """
 
         def _get_primary_output_name() -> str | None:
@@ -619,33 +744,6 @@ class SystemUtils:
             for line in out.splitlines():
                 if "*" in line:
                     return line.strip().split()[-1]  # last token is the output name
-            return None
-
-        def _parse_edid_resolution(edid_bytes: bytes) -> tuple[int, int] | None:
-            """
-            Parse the preferred (native) resolution from EDID binary data.
-
-            EDID spec (section 3.10): bytes 54-71 are the first detailed
-            timing descriptor, which encodes the native/preferred resolution.
-
-            byte 56      : H active pixels, low 8 bits
-            byte 58 >> 4 : H active pixels, high 4 bits
-            byte 59      : V active lines,  low 8 bits
-            byte 61 >> 4 : V active lines,  high 4 bits
-            """
-            if len(edid_bytes) < 72:
-                return None
-
-            # Validate EDID header (first 8 bytes must be 00 FF FF FF FF FF FF 00)
-            if edid_bytes[:8] != b'\x00\xff\xff\xff\xff\xff\xff\x00':
-                return None
-
-            h_active = ((edid_bytes[58] >> 4) << 8) | edid_bytes[56]
-            v_active = ((edid_bytes[61] >> 4) << 8) | edid_bytes[59]
-
-            if h_active > 0 and v_active > 0:
-                logger.debug(f"h_active: {h_active}, v_active: {v_active}")
-                return h_active, v_active
             return None
 
         def _edid_resolution(output_name: str) -> tuple[int, int] | None:
@@ -663,7 +761,7 @@ class SystemUtils:
                     with open(edid_path, "rb") as f:
                         edid_bytes = f.read()
                     if edid_bytes:
-                        result = _parse_edid_resolution(edid_bytes)
+                        result = SystemUtils._parse_edid_resolution(edid_bytes)
                         if result:
                             return result
                 except OSError:
@@ -676,7 +774,19 @@ class SystemUtils:
             if result:
                 return result
 
-        return SystemUtils.get_mainscreen_resolution_xrandr()
+        if SystemUtils.get_runtime_type() == "flatpak":
+            if SystemUtils.is_desktop_environment("KDE"):
+                result = SystemUtils.get_mainscreen_resolution_kscreen()
+                if result:
+                    return result
+            result = SystemUtils.get_mainscreen_resolution_flatpak_edid()
+            if result:
+                return result
+            result = SystemUtils.get_mainscreen_resolution_qt()
+            if result:
+                return result
+
+        return SystemUtils.get_mainscreen_resolution_xrandr() or SystemUtils.get_mainscreen_resolution_qt()
 
     @staticmethod
     def get_tool_path(tool_name: str) -> str:
@@ -689,6 +799,18 @@ class SystemUtils:
 
         logger.debug(f"using {tool_name} from system path")
         return tool_name
+
+    @staticmethod
+    def get_upscaler_path(command: str = "upscale") -> str | None:
+        """
+        Locates a linux-rt-upscaler command (upscale or upscale-gui).
+        The Flatpak bundles it in /app/bin; AppImage and source installs rely on the user's pipx install.
+        """
+        found = shutil.which(command)
+        if found:
+            return found
+        pipx_bin = Path(os.environ.get("PIPX_BIN_DIR") or Path.home() / ".local" / "bin") / command
+        return str(pipx_bin) if os.access(pipx_bin, os.X_OK) else None
 
     @staticmethod
     def get_launch_command(game_name: str, for_steam: bool = False):
@@ -733,6 +855,9 @@ class SystemUtils:
         Generates a .desktop file on the user's desktop.
         If can't find home Desktop folder ask where to save.
         """
+        if IS_WINDOWS:
+            return SystemUtils._create_windows_desktop_shortcut(game, cover, target_path)
+
         # Define paths
         if target_path:
             shortcut_file = Path(target_path)
@@ -778,6 +903,29 @@ class SystemUtils:
         except Exception as e:
             logging.error(f"Failed to create desktop shortcut: {e}")
             raise RuntimeError(f"Failed to create desktop shortcut: {e}")
+
+    @staticmethod
+    def _create_windows_desktop_shortcut(game, cover, target_path=None):
+        """Create a simple Windows desktop launcher pending native .lnk support."""
+        safe_name = "".join(character for character in game if character not in '<>:"/\\|?*').strip() or "game"
+        if target_path:
+            shortcut_file = Path(target_path)
+        else:
+            desktop = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
+            desktop_path = Path(desktop) if desktop else Path.home() / "Desktop"
+            if not desktop_path.is_dir():
+                raise FileNotFoundError(str(desktop_path))
+            shortcut_file = desktop_path / f"LVNM-{safe_name}.cmd"
+
+        if shortcut_file.suffix.lower() != ".cmd":
+            shortcut_file = shortcut_file.with_suffix(".cmd")
+        if not shortcut_file.parent.is_dir():
+            raise RuntimeError(f"Selected folder does not exist: {shortcut_file.parent}")
+
+        exe_cmd, args = SystemUtils.get_launch_command(game)
+        shortcut_file.write_text(f'@echo off\r\nstart "" {exe_cmd} {args}\r\n', encoding="utf-8")
+        logger.info("Windows desktop launcher created at: %s", shortcut_file)
+        return shortcut_file
 
     @staticmethod
     def add_to_steam(game_card):

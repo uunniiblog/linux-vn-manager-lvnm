@@ -34,6 +34,7 @@ from system_utils import SystemUtils
 from ui.advanced_settings_dialog import AdvancedSettingsDialog
 from ui.env_var_manager_dialog import EnvVarManagerDialog
 from ui.game_list_item import AddLabelDialog
+from ui.image_management_dialog import ImageManagementDialog
 from ui.prefix_tab import PrefixTab
 from ui.savedata_config_dialog import SavedataConfigDialog
 from model.game_card import SavedataConfig
@@ -347,7 +348,6 @@ class GamepadGameDetail(QWidget):
         prefix_type = self._prefix_type()
         self.advanced_engine = AdvancedSettingsDialog(prefix_type, self.card, self)
         self.advanced_engine.hide()
-        self.advanced_engine.content_changed.connect(self._schedule_autosave)
         self.pages.addWidget(self._build_advanced_page())
         self.pages.addWidget(self._build_images_page())
         self.pages.addWidget(self._build_wine_page())
@@ -871,13 +871,23 @@ class GamepadGameDetail(QWidget):
     def _build_images_page(self):
         content = QWidget()
         layout = QVBoxLayout(content)
-        engine = self.advanced_engine
-        layout.addWidget(engine.lbl_vndb_instructions)
-        layout.addWidget(engine.current_assets_box)
-        layout.addWidget(engine.vndb_group)
-        layout.addWidget(engine.sgdb_group)
+        layout.setAlignment(Qt.AlignTop)
+        box = QGroupBox(self.tr("Cover and layout images"))
+        box_layout = QVBoxLayout(box)
+        note = QLabel(self.tr("Search VNDB or SteamGridDB to choose a vertical cover and a horizontal layout."))
+        note.setWordWrap(True)
+        box_layout.addWidget(note)
+        manage_button = QPushButton(self.tr("Manage Images"))
+        manage_button.clicked.connect(self._open_image_management)
+        box_layout.addWidget(manage_button)
+        layout.addWidget(box)
         layout.addStretch()
         return self._scroll_page(content)
+
+    def _open_image_management(self):
+        dialog = ImageManagementDialog(self.card, self)
+        if dialog.exec() and dialog.image_updates:
+            self._perform_autosave()
 
     def _build_wine_page(self):
         content = QWidget()
@@ -1094,7 +1104,6 @@ class GamepadGameDetail(QWidget):
         self.card.rtUpscaler.enabled = "true" if self.upscaler_enabled.isChecked() else "false"
         self.card.rtUpscaler.parameters = self._compose_upscaler_parameters()
         self.advanced_engine.accept()
-        self.advanced_engine._user_modified_combos.clear()
         try:
             GameManager.update_game(self.original_name, self.card.to_dict())
         except RuntimeError:
@@ -1350,16 +1359,7 @@ class GamepadGameDetail(QWidget):
         super().resizeEvent(event)
         if not self._layout_pixmap.isNull():
             QTimer.singleShot(0, self._update_layout_art_geometry)
-        engine = getattr(self, "advanced_engine", None)
-        if engine:
-            if engine._sgdb_valid_items:
-                engine._sgdb_resize_timer.start()
-            if engine._vndb_image_paths:
-                engine._vndb_resize_timer.start()
 
     def closeEvent(self, event):
         self._flush_autosave()
-        engine = getattr(self, "advanced_engine", None)
-        if engine and engine.active_image_worker:
-            engine.active_image_worker.cancel()
         super().closeEvent(event)

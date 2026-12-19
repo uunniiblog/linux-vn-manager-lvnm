@@ -21,12 +21,31 @@ class CliHandler:
         # Headless running
         self.parser.add_argument(
             "-r", "--run",
-            metavar="gamename",
+            metavar="GAME",
             help=(
-                "The name of the game to launch in background mode.\n"
-                "Example:\n"
-                "  /path/to/LVNM-x86_64.appimage Gamename"
+                "Launch a game in background mode.\n"
+                "GAME is the name of a game added to the application or, together with --prefix,\n"
+                "the path to an executable to run without adding it to the application.\n"
+                "Examples:\n"
+                "  /path/to/LVNM-x86_64.appimage -r Gamename\n"
+                "  /path/to/LVNM-x86_64.appimage -p Prefix_Name -r /path/to/Game.exe"
             )
+        )
+
+        self.parser.add_argument(
+            "-p", "--prefix",
+            metavar="PREFIX",
+            help=(
+                "Wine/Proton prefix to run the executable given to --run in, like the \"Run in prefix\" button:\n"
+                "global environment variables apply, but there is no time tracking or per-game settings.\n"
+                "Use --list-prefixes to see the available names."
+            )
+        )
+
+        self.parser.add_argument(
+            "-l", "--list-prefixes",
+            action="store_true",
+            help="List the Wine/Proton prefixes with their type and runner, then exit."
         )
 
         # Only run the timetracker headless
@@ -50,4 +69,7 @@ class CliHandler:
         )
 
     def parse(self):
-        return self.parser.parse_args()
+        args = self.parser.parse_args()
+        if args.prefix and not args.run:
+            self.parser.error("-p/--prefix needs -r/--run with the path to the executable")
+        return args

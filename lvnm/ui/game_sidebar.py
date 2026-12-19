@@ -5,12 +5,11 @@ import json
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QGroupBox, 
     QFormLayout, QLineEdit, QCheckBox, QPushButton, 
-    QComboBox, QFileDialog, QScrollArea, QFrame, QSizePolicy,
+    QComboBox, QFileDialog, QScrollArea, QFrame, QSizePolicy, QApplication,
     QMessageBox, QDialog, QProgressDialog, QStyle, QStackedWidget
 )
 from PySide6.QtGui import QPixmap, QIcon
 from PySide6.QtCore import Qt, QTimer, QSize, QEvent
-from ui.prefix_tab import PrefixTab
 from ui.timetracker_dialog import TimetrackerDialog
 from game_manager import GameManager
 from prefix_manager import PrefixManager
@@ -23,6 +22,7 @@ from savedata_manager import SavedataManager
 from game_process_manager import GameProcessManager
 from ui.env_var_manager_dialog import EnvVarManagerDialog
 from ui.advanced_settings_dialog import AdvancedSettingsDialog
+from ui.image_management_dialog import ImageManagementDialog
 from ui.vndb_autocomplete import VndbAutocompleteLineEdit
 from ui.sgdb_autocomplete import SgdbAutocompleteLineEdit
 from ui.savedata_management_dialog import SavedataManagementDialog
@@ -30,6 +30,9 @@ from ui.savedata_config_dialog import SavedataConfigDialog
 from timetracker.log_manager import LogManager
 from pregame_sync_pipeline import PreLaunchSyncPipeline, SavedataSyncStep, TrackingSyncStep
 from ui.savedata_conflict_prompt import prompt_savedata_conflict
+from platform_profile import CURRENT_PLATFORM, Feature, IS_WINDOWS, PlatformProfile
+from ui.platform_ui import PlatformUi
+from launchers.launcher_wine_game import umu_runtime_events
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +40,12 @@ class GameSidebar(QFrame):
     VNDB_SITE_URL = config.VNDB_SITE_URL
     SGDB_SITE_URL = config.SGDB_SITE_URL
     EGS_SITE_URL = config.EGS_SITE_URL
+    EGS_V2_SITE_URL = config.EGS_V2_SITE_URL
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, platform: PlatformProfile = CURRENT_PLATFORM):
         super().__init__(parent)
+        self.platform = platform
+        self.platform_ui = PlatformUi(platform)
         self.setFrameShape(QFrame.StyledPanel)
         self.current_game: Optional[GameCard] = None
         self.prefixes = None
@@ -48,15 +54,26 @@ class GameSidebar(QFrame):
         self._pending_pipeline = None
         self._pending_savedata_name = None
         self._pending_tracking_path = None
+        self._runtime_progress = {}
 
         self.user_settings = SettingsManager()
         self.timetracker_settings = self.user_settings.get(config.USER_CONF_TIMETRACKER, {})
         self.savedata_settings = self.user_settings.get(config.USER_CONF_SAVEDATA, {})
+        self._loading_game = False
+        self._autosave_in_progress = False
+        self._text_edit_pending = False
+        self._text_edit_active = False
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.setInterval(600)
+        self._autosave_timer.timeout.connect(self._autosave)
 
         # Connect to Game Process Manager
         self.process_manager = GameProcessManager.get_instance()
         self.process_manager.game_started.connect(self.on_game_started_signal)
         self.process_manager.game_stopped.connect(self.on_game_stopped_signal)
+        umu_runtime_events.setup_started.connect(self._show_runtime_progress)
+        umu_runtime_events.setup_finished.connect(self._hide_runtime_progress)
         self.process_manager.tracking_updated.connect(self.on_tracking_updated_signal)
         SavedataManager.get_instance().gdrive_sync_failed.connect(self.on_gdrive_sync_failed)
         SavedataManager.get_instance().gdrive_sync_succeeded.connect(self.on_gdrive_sync_succeeded)
@@ -102,9 +119,14 @@ class GameSidebar(QFrame):
         self.lbl_egs_link = QLabel()
         self.lbl_egs_link.linkActivated.connect(SystemUtils.open_url)
         self.lbl_egs_link.setStyleSheet("font-size: 14px;")
+
+        self.lbl_egs2_link = QLabel()
+        self.lbl_egs2_link.linkActivated.connect(SystemUtils.open_url)
+        self.lbl_egs2_link.setStyleSheet("font-size: 14px;")
         
         links_col.addWidget(self.lbl_vndb_link)
         links_col.addWidget(self.lbl_egs_link)
+        links_col.addWidget(self.lbl_egs2_link)
         media_layout.addLayout(links_col)
         media_layout.addStretch() 
         
@@ -127,8 +149,8 @@ class GameSidebar(QFrame):
         layout.addWidget(self.lbl_sync_status)
 
         # Scrollable Edit Section 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
         container = QWidget()
         form = QVBoxLayout(container)
 
@@ -184,6 +206,8 @@ class GameSidebar(QFrame):
         
         # Prefix combo
         self.combo_prefix = QComboBox()
+        self.combo_prefix.setFocusPolicy(Qt.StrongFocus)
+        self.combo_prefix.installEventFilter(self)
         self.combo_prefix.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.combo_prefix.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.combo_prefix.currentTextChanged.connect(self.on_prefix_changed)
@@ -193,6 +217,7 @@ class GameSidebar(QFrame):
         add_icon = QIcon.fromTheme("list-add")
         self.btn_add_prefix.setIcon(add_icon)
         self.btn_add_prefix.setFixedSize(43, 32)
+        self.btn_add_prefix.setVisible(self.platform.supports(Feature.PREFIXES))
         self.btn_add_prefix.clicked.connect(self.open_create_prefix_dialog)
 
         # Create a horizontal layout to hold both the combo box and the button
@@ -232,21 +257,21 @@ class GameSidebar(QFrame):
         # Gdrive sync checkbox
         self.gdrive_sync_checkbox = QCheckBox(self.tr("Sync this game's savedata to Google Drive"))
 
-        self.gen_form.addRow(self.tr("Name:"), self.name_edit_stack)
-        self.gen_form.addRow(self.tr("Path:"), path_row)
-        self.gen_form.addRow(self.tr("Prefix:"), prefix_row)
-        self.gen_form.addRow("", self.prefix_warning)
-        self.gen_form.addRow(self.tr("VNDB:"), self.edit_vndb)
-        self.gen_form.addRow(self.tr("Savedata:"), self.savedata_row)
-        self.gen_form.addRow("", self.gdrive_sync_checkbox)
+        self.platform_ui.add_row(self.gen_form, self.tr("Name:"), self.name_edit_stack)
+        self.platform_ui.add_row(self.gen_form, self.tr("Path:"), path_row)
+        self.platform_ui.add_row(self.gen_form, self.tr("Prefix:"), prefix_row, requires=Feature.EMULATION)
+        self.platform_ui.add_row(self.gen_form, "", self.prefix_warning, requires=Feature.EMULATION)
+        self.platform_ui.add_row(self.gen_form, self.tr("VNDB:"), self.edit_vndb)
+        self.platform_ui.add_row(self.gen_form, self.tr("Savedata:"), self.savedata_row)
+        self.platform_ui.add_row(self.gen_form, "", self.gdrive_sync_checkbox)
         form.addWidget(gen_group)
 
         self.update_savedata_visibility()
 
         # Gamescope
-        gs_group = QGroupBox(self.tr("Gamescope"))
-        gs_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        self.gs_form = QFormLayout(gs_group)
+        self.gs_group = QGroupBox(self.tr("Gamescope"))
+        self.gs_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.gs_form = QFormLayout(self.gs_group)
         self.gs_enabled = QCheckBox(self.tr("Enable Gamescope"))
         self.gs_params = QLineEdit()
         self.gs_form.addRow(self.gs_enabled)
@@ -261,8 +286,11 @@ class GameSidebar(QFrame):
         self.upscale_params.setPlaceholderText("--profile 1080p --crop-top 19")
         self.gs_form.addRow(self.upscale_enabled)
         self.gs_form.addRow(self.tr("Params:"), self.upscale_params)
+        if not config.RT_UPSCALING_INSTALLED:
+            self.upscale_enabled.setDisabled(True)
+            self.upscale_params.setDisabled(True)
 
-        form.addWidget(gs_group)
+        self.platform_ui.add_widget(form, self.gs_group, requires=Feature.GAMESCOPE)
 
         # Environment Variables
         self.env_group = QGroupBox(self.tr("Environment Variables"))
@@ -281,20 +309,29 @@ class GameSidebar(QFrame):
         
         self.env_layout.addWidget(self.manage_env_btn)
         
-        form.addWidget(self.env_group)
+        self.platform_ui.add_widget(form, self.env_group, requires=Feature.WINE_CONFIGURATION)
 
         # Advanced Settings Button
+        form.addSpacing(10)
+        action_button_style = "padding: 4px 10px;"
         self.advanced_btn = QPushButton(self.tr("Advanced Settings"))
         self.advanced_btn.setMinimumHeight(35)
-        self.advanced_btn.setStyleSheet("margin: 5px; margin-top: 10px;padding: 4px 10px;")
+        self.advanced_btn.setStyleSheet(action_button_style)
         self.advanced_btn.setCursor(Qt.PointingHandCursor)
         self.advanced_btn.clicked.connect(self._open_advanced_settings)
-        form.addWidget(self.advanced_btn)
+        self.platform_ui.add_widget(form, self.advanced_btn, requires=Feature.ADVANCED_SETTINGS)
+
+        self.image_management_btn = QPushButton(self.tr("Manage Images"))
+        self.image_management_btn.setMinimumHeight(35)
+        self.image_management_btn.setStyleSheet(action_button_style)
+        self.image_management_btn.setCursor(Qt.PointingHandCursor)
+        self.image_management_btn.clicked.connect(self._open_image_management)
+        form.addWidget(self.image_management_btn)
 
         form.addStretch(1)
 
-        scroll.setWidget(container)
-        layout.addWidget(scroll, 1)
+        self.scroll_area.setWidget(container)
+        layout.addWidget(self.scroll_area, 1)
 
         # Bottom Buttons
         btns = QHBoxLayout()
@@ -308,24 +345,39 @@ class GameSidebar(QFrame):
         self.export_btn = QPushButton(self.tr("Export"))
         self.export_btn.clicked.connect(self.export_game_action)
 
-        # Save & Cancel (Right side)
+        # Save controls
         self.save_btn = QPushButton(self.tr("Save"))
         self.save_btn.setMinimumWidth(100)
         self.save_btn.setStyleSheet("background-color: #2e7d32; color: white; font-weight: bold;")
-        self.save_btn.clicked.connect(self.save_data)
+        self.save_btn.clicked.connect(lambda: self.save_data())
+
+        self.autosave_checkbox = QCheckBox(self.tr("Autosave"))
+        self.autosave_checkbox.setChecked(self.user_settings.get(config.USER_CONF_SIDEBAR_AUTOSAVE, False))
+        self.save_btn.setVisible(not self.autosave_checkbox.isChecked())
+        self.autosave_checkbox.toggled.connect(self._on_autosave_toggled)
 
         self.cancel_btn = QPushButton(self.tr("Cancel"))
-        self.cancel_btn.clicked.connect(lambda: self.on_close())
+        self.cancel_btn.clicked.connect(self._cancel)
 
-
-        # Add them to the layout in the requested order
-        btns.addWidget(self.delete_btn)
-        btns.addWidget(self.export_btn)
-        btns.addStretch() # This pushes everything after it to the far right
+        # Keep Cancel, Export, and Delete together, with Autosave at the right when Save is hidden.
         btns.addWidget(self.cancel_btn)
+        btns.addWidget(self.export_btn)
+        btns.addWidget(self.delete_btn)
+        btns.addStretch()
+        btns.addWidget(self.autosave_checkbox)
         btns.addWidget(self.save_btn)
 
         layout.addLayout(btns)
+
+        for name_edit in self.name_edits.values():
+            name_edit.textEdited.connect(self._mark_text_edit_pending)
+            name_edit.editingFinished.connect(self._finish_text_edit)
+        for text_edit in (self.edit_path, self.edit_vndb, self.gs_params, self.upscale_params):
+            text_edit.textEdited.connect(self._mark_text_edit_pending)
+            text_edit.editingFinished.connect(self._finish_text_edit)
+        for checkbox in (self.gdrive_sync_checkbox, self.gs_enabled, self.upscale_enabled):
+            checkbox.toggled.connect(self._schedule_autosave)
+        self.combo_prefix.currentTextChanged.connect(self._schedule_autosave)
 
     def resizeEvent(self, event):
         """
@@ -342,6 +394,7 @@ class GameSidebar(QFrame):
 
     def on_game_stopped_signal(self, name):
         """ Triggered by GameProcessManager when ANY game finishes """
+        self._hide_runtime_progress(name)
         # Notify GameTab list item to refresh last played text
         if hasattr(self, 'on_metadata_updated'):
             self.on_metadata_updated(name)
@@ -421,12 +474,16 @@ class GameSidebar(QFrame):
     def on_vndb_item_selected(self, vn_data):
         """Called when the VndbAutocompleteLineEdit emits a selection."""
         self.edit_vndb.setText(vn_data.get('id', ''))
+        self._text_edit_active = False
+        self._schedule_autosave()
 
     def on_sgdb_item_selected(self, game_data):
         """Store SGDB IDs in the existing VNDB field with an explicit prefix."""
         game_id = game_data.get("id")
         if game_id is not None:
             self.edit_vndb.setText(f"sgdb{game_id}")
+            self._text_edit_active = False
+            self._schedule_autosave()
 
     @staticmethod
     def _get_sgdb_id(metadata_id):
@@ -454,8 +511,13 @@ class GameSidebar(QFrame):
         """
         Loaded from GameTab with the data of the game selected
         """
+        self._flush_autosave()
+        self._text_edit_pending = False
+        self._text_edit_active = False
+        self._loading_game = True
         self.refresh_name_autocomplete()
         self.current_game = card
+        self.image_management_btn.setEnabled(True)
 
         # Don't preload from global settings in existing game load
         self._create_mode_defaults = None
@@ -484,18 +546,12 @@ class GameSidebar(QFrame):
         self.update_savedata_visibility()
 
         # Filling Gamescope (using the nested dataclass)
-        self.gs_enabled.setChecked(card.gamescope.enabled == "true")
+        self.gs_enabled.setChecked(config.GAMESCOPE_INSTALLED and card.gamescope.enabled == "true")
         self.gs_params.setText(card.gamescope.parameters)
 
         # linux-rt-upscaler
-        if self.user_settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False):
-            self.gs_form.setRowVisible(self.upscale_enabled, True)
-            self.gs_form.setRowVisible(self.upscale_params, True)
-            self.upscale_enabled.setChecked(card.rtUpscaler.enabled == "true")
-            self.upscale_params.setText(card.rtUpscaler.parameters)
-        else:
-            self.gs_form.setRowVisible(self.upscale_enabled, False)
-            self.gs_form.setRowVisible(self.upscale_params, False)
+        self.upscale_enabled.setChecked(config.RT_UPSCALING_INSTALLED and card.rtUpscaler.enabled == "true")
+        self.upscale_params.setText(card.rtUpscaler.parameters)
 
         # Load Prefixes
         self.combo_prefix.blockSignals(True)
@@ -518,6 +574,7 @@ class GameSidebar(QFrame):
 
         # Load Env Vars
         self.refresh_env_vars(prefix_type, card.envvar)
+        self._loading_game = False
 
     def refresh_env_vars(self, prefix_type, active_vars):
         """Populates the UI checkboxes using the dynamic list from settings."""
@@ -544,9 +601,11 @@ class GameSidebar(QFrame):
                 
             self.env_checkboxes[var["id"]] = cb
             self.env_checkbox_layout.addWidget(cb)
+            cb.toggled.connect(self._schedule_autosave)
 
     def _open_env_manager(self):
         """Opens the dialog to add/remove/edit environment variables."""
+        self._flush_autosave()
         current_vars = self.user_settings.get(config.USER_CONF_ENV_VARIABLE_LIST, config.ENV_VARIABLES)
         ui_active_vars = {}
 
@@ -586,11 +645,13 @@ class GameSidebar(QFrame):
             prefix_type = self.prefixes.get(prefix_name, {}).get("type", "wine")
             
             self.refresh_env_vars(prefix_type, active_vars_for_ui)
+            self._schedule_autosave()
             
     def _open_advanced_settings(self):
         if not self.current_game:
             return
 
+        self._flush_autosave()
         # Give current values even if not saved
         self.current_game.name = self.edit_name.text()
         self.current_game.path = self.edit_path.text()
@@ -600,17 +661,33 @@ class GameSidebar(QFrame):
         prefix_name = self.combo_prefix.currentText()
         prefix_type = self.prefixes.get(prefix_name, {}).get("type", "wine")
         
-        dialog = AdvancedSettingsDialog(prefix_type, self.current_game, self)
+        dialog = AdvancedSettingsDialog(prefix_type, self.current_game, self, platform=self.platform)
         
         # Advanced dialog already writes into self.current_game
         # So we call save directly after closing to avoid having to double save
         if dialog.exec():
             self.save_data()
 
+    def _open_image_management(self):
+        if not self.current_game or getattr(self, "_create_mode_defaults", None) is not None:
+            return
+        self._flush_autosave()
+        dialog = ImageManagementDialog(self.current_game, self)
+        if dialog.exec() and dialog.image_updates:
+            GameManager.update_game(self.current_game.name, dialog.image_updates)
+            self.update_game_cover()
+            if hasattr(self, "on_metadata_updated"):
+                self.on_metadata_updated(self.current_game.name)
+
     def load_create_game(self, card: GameCard):
         """ Loaded from GameTab to create a new entry """
+        self._flush_autosave()
+        self._text_edit_pending = False
+        self._text_edit_active = False
+        self._loading_game = True
         self.refresh_name_autocomplete()
         self.current_game = card
+        self.image_management_btn.setEnabled(False)
         self.set_ui_start_state()
 
         # Clear Header UI Fields
@@ -633,28 +710,25 @@ class GameSidebar(QFrame):
             self.gdrive_sync_checkbox.setChecked(True)
         
         # Apply Gamescope Defaults from Settings or leave empty
-        gs_default_enabled = self.user_settings.get(config.USER_CONF_GAMESCOPE_ENABLED, False)
+        gs_default_enabled = config.GAMESCOPE_INSTALLED and self.user_settings.get(config.USER_CONF_GAMESCOPE_ENABLED, False)
         gs_default_params = self.user_settings.get(config.USER_CONF_GAMESCOPE_PARAMS, "")
         
         self.gs_enabled.setChecked(gs_default_enabled)
         self.gs_params.setText(gs_default_params)
 
         # linux-rt-upscaler
-        if self.user_settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False):
-            self.gs_form.setRowVisible(self.upscale_enabled, True)
-            self.gs_form.setRowVisible(self.upscale_params, True)
-            self.upscale_enabled.setChecked(True)
-            self.upscale_params.setText(self.user_settings.get(config.USER_CONF_RT_UPSCALER_PARAMS, ""))
-        else:
-            self.gs_form.setRowVisible(self.upscale_enabled, False)
-            self.gs_form.setRowVisible(self.upscale_params, False)
+        self.upscale_enabled.setChecked(config.RT_UPSCALING_INSTALLED and self.user_settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False))
+        self.upscale_params.setText(self.user_settings.get(config.USER_CONF_RT_UPSCALER_PARAMS, ""))
 
         # Reload Prefixes to an empty selection
         self.combo_prefix.blockSignals(True)
         self.combo_prefix.clear()
         self.prefixes = self._get_all_prefixes()
         self.combo_prefix.addItems(self.prefixes.keys())
-        self.combo_prefix.setCurrentIndex(-1) # No selection initially
+        if IS_WINDOWS:
+            self.combo_prefix.setCurrentText(config.WINDOWS_PREFIX_NAME)
+        else:
+            self.combo_prefix.setCurrentIndex(-1) # No selection initially
         self.prefix_warning.setVisible(False)
         self.combo_prefix.blockSignals(False)
 
@@ -673,11 +747,13 @@ class GameSidebar(QFrame):
 
         # Clear Env Var checkboxes
         self.refresh_env_vars("wine", default_env_vars)
+        self._loading_game = False
     
     def toggle_game(self):
         if not self.current_game:
             return
-        
+
+        self._flush_autosave()
         game_name = self.current_game.name
         if self.process_manager.is_game_running(game_name):
             # Game running, stop it
@@ -697,6 +773,7 @@ class GameSidebar(QFrame):
         game once they've all succeeded or the user chose to proceed anyway after a failure.
         """
         try:
+            self.refresh_runtime_settings()
             game_to_start = GameManager.get_game(name)
             steps = []
  
@@ -745,6 +822,24 @@ class GameSidebar(QFrame):
             logger.error(f"Error in _execute_game_launch {e}", exc_info=True)
             QMessageBox.critical(self, self.tr("Error"), str(e))
 
+    def _show_runtime_progress(self, name):
+        if name in self._runtime_progress:
+            return
+        dialog = QProgressDialog(self.tr("Downloading and setting up Steam Runtime..."), "", 0, 0, self)
+        dialog.setWindowTitle(self.tr("Preparing game runtime"))
+        dialog.setCancelButton(None)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setWindowModality(Qt.NonModal)
+        self._runtime_progress[name] = dialog
+        dialog.show()
+
+    def _hide_runtime_progress(self, name):
+        dialog = self._runtime_progress.pop(name, None)
+        if dialog is not None:
+            dialog.close()
+            dialog.deleteLater()
+
     def browse_path(self):
         """File system browser"""
         dialog = QFileDialog(self)
@@ -762,11 +857,13 @@ class GameSidebar(QFrame):
             selected_files = dialog.selectedFiles()
             if selected_files:
                 self.edit_path.setText(selected_files[0])
+                self._schedule_autosave()
 
     def browse_savedata(self):
         """Opens the shared savedata source editor."""
         if not self.current_game:
             return
+        self._flush_autosave()
         game_data = self.current_game.to_dict()
         game_data["path"] = self.edit_path.text()
         dialog = SavedataConfigDialog(game_data, self)
@@ -788,7 +885,7 @@ class GameSidebar(QFrame):
         excluded = sum(len(folder.get("excluded", [])) for folder in folders)
         return self.tr("{0} folders ({1} excluded)").format(len(folders), excluded) if folders else ""
 
-    def save_data(self):
+    def save_data(self, autosave=False):
         """
         Updates the GameCard object and sends it to the manager.
         """
@@ -796,14 +893,15 @@ class GameSidebar(QFrame):
             return
 
         # Record if this is a new game before we overwrite the original name
-        is_new_game = not self.current_game.name 
+        is_new_game = getattr(self, "_create_mode_defaults", None) is not None or not self.current_game.name
         original_name = self.current_game.name
         old_vndb = (self.current_game.vndb or "").strip()
 
         # Gather ALL data from UI into the card object
         self.current_game.name = self.edit_name.text()
         self.current_game.path = self.edit_path.text()
-        self.current_game.prefix = self.combo_prefix.currentText()
+        selected_prefix = self.combo_prefix.currentText()
+        self.current_game.prefix = selected_prefix or (config.WINDOWS_PREFIX_NAME if IS_WINDOWS else "")
         self.current_game.vndb = self.edit_vndb.text().strip()
         self.current_game.gdrive = self.gdrive_sync_checkbox.isChecked()
 
@@ -816,7 +914,7 @@ class GameSidebar(QFrame):
             )
             return
 
-        if not self.current_game.path or not self.current_game.prefix:
+        if (not self.current_game.path or not self.current_game.prefix) and not autosave:
             logger.debug("Trying to edit game without necessary data.")
             reply = QMessageBox.question(
                 self, 
@@ -866,6 +964,7 @@ class GameSidebar(QFrame):
             # Disable creation mode to avoid weird editing bugs.
             self._create_mode_defaults = None
             self.launch_btn.setVisible(True)
+            self.image_management_btn.setEnabled(True)
         else:
             logger.debug(f"Updating game: {original_name}")
             latest_json_card = GameManager.get_game(original_name)
@@ -881,19 +980,20 @@ class GameSidebar(QFrame):
         sgdb_id = self._get_sgdb_id(new_vndb)
         if sgdb_id is not None:
             current_cover = SystemUtils.get_cover_path(self.current_game.cover_path, self.current_game.vndb)
-            if new_vndb != old_vndb or not current_cover:
+            if new_vndb != old_vndb or (not autosave and not current_cover):
                 self.fetch_sgdb_cover_async(self.current_game.name, sgdb_id)
         elif new_vndb.lower().startswith("sgdb"):
             logger.warning(f"Invalid SteamGridDB ID: {new_vndb}")
-        elif new_vndb and (new_vndb != old_vndb or not self.current_game.ogtitle):
+        elif new_vndb and (new_vndb != old_vndb or (not autosave and not self.current_game.ogtitle)):
             logger.debug("Fetching VNDB data")
             self.fetch_vndb_async(self.current_game.name, new_vndb)
 
         # Finalize UI
         self.update_game_cover()
         self.lbl_display_name.setText(self.current_game.name)
-        self.on_saved()
-        self.show_saved_feedback()
+        self.on_saved(original_name if not is_new_game else None, self.current_game.name, self.current_game)
+        if not self.autosave_checkbox.isChecked():
+            self.show_saved_feedback()
         self.update_savedata_visibility()
 
     def on_prefix_changed(self, prefix_name):
@@ -958,6 +1058,7 @@ class GameSidebar(QFrame):
         if not self.current_game or not self.current_game.name:
             return
 
+        self._flush_autosave()
         # Quick confirmation dialog
         reply = QMessageBox.question(
             self, 
@@ -982,6 +1083,7 @@ class GameSidebar(QFrame):
 
     def export_game_action(self):
         """Call Game Manager to create json data and call file browser to save it"""
+        self._flush_autosave()
         json_data = GameManager.export_game(self.current_game.name)
         if not json_data:
             logger.error("No json data to export")
@@ -1009,7 +1111,10 @@ class GameSidebar(QFrame):
                     QMessageBox.critical(self, self.tr("Failed to export"), self.tr(str(e)))
                     logging.error(f"Failed to export game: {e}")
 
-    def open_create_prefix_dialog(self):        
+    def open_create_prefix_dialog(self):
+        if not self.platform.supports(Feature.PREFIXES):
+            return
+        from ui.prefix_tab import PrefixTab
         created_name = PrefixTab.create_new_prefix_flow(self)
         if created_name:
             self.refresh_prefix_combo()
@@ -1020,7 +1125,7 @@ class GameSidebar(QFrame):
                 self.combo_prefix.setCurrentIndex(index)
 
     def open_open_savedata_dialog(self):
-        dialog = SavedataManagementDialog(self)
+        dialog = SavedataManagementDialog(self, platform=self.platform)
         dialog.exec()
         updated_card = GameManager.get_game(self.current_game.name)
         if updated_card:
@@ -1135,21 +1240,26 @@ class GameSidebar(QFrame):
                     sgdb_url = self.SGDB_SITE_URL.format(sgdbid=sgdb_id)
                     self.lbl_vndb_link.setText(f'<a href="{sgdb_url}" style="color: #66b2ff;">SteamGridDB</a>')
                     self.lbl_egs_link.clear()
+                    self.lbl_egs2_link.clear()
                 else:
                     vndb_url = self.VNDB_SITE_URL.format(vndbid=card.vndb)
                     self.lbl_vndb_link.setText(f'<a href="{vndb_url}" style="color: #66b2ff;">VNDB</a>')
                     jp_encoded_name = urllib.parse.quote(card.ogtitle or card.name)
                     egs_url = self.EGS_SITE_URL.format(jpname=jp_encoded_name)
                     self.lbl_egs_link.setText(f'<a href="{egs_url}" style="color: #66b2ff;">ErogameScape</a>')
+                    egs_v2_url = self.EGS_V2_SITE_URL.format(jpname=jp_encoded_name)
+                    self.lbl_egs2_link.setText(f'<a href="{egs_v2_url}" style="color: #66b2ff;">EGS_V2</a>')
             else:
                 self.lbl_vndb_link.clear()
                 self.lbl_egs_link.clear()
+                self.lbl_egs2_link.clear()
         else:
             self.media_container.hide()
             self.lbl_cover.set_pixmap_from_path(None)
 
     def launch_timetracker_dialog(self):
         """Logic for the timetracker dialog"""
+        self.refresh_runtime_settings()
         name = self.current_game.name
         tracker = self.process_manager.get_tracker(name)
         
@@ -1158,7 +1268,7 @@ class GameSidebar(QFrame):
             logger.warning(f"No active tracker found for {name}. Creating one.")
             tracker = self.process_manager.start_timetracker(name, self.current_game, self.timetracker_settings)
 
-        dialog = TimetrackerDialog(tracker.tracker)
+        dialog = TimetrackerDialog(tracker.tracker, platform=self.platform)
         result = dialog.exec()
         
         if result == QDialog.Accepted:
@@ -1209,9 +1319,15 @@ class GameSidebar(QFrame):
 
     def update_timetracker_visibility(self):
         """Dynamically show/hide the time tracker based on game state and settings."""
+        self.refresh_runtime_settings()
         is_enabled = self.timetracker_settings.get("timetracking", False)
         should_be_visible = bool(self.is_running and is_enabled)        
         self.tracking_group.setVisible(should_be_visible)
+
+    def refresh_runtime_settings(self):
+        """Reload settings that may have changed while the Games tab was alive."""
+        self.timetracker_settings = self.user_settings.get(config.USER_CONF_TIMETRACKER, {})
+        self.savedata_settings = self.user_settings.get(config.USER_CONF_SAVEDATA, {})
             
     def set_ui_stop_state(self):
         self.is_running = True
@@ -1230,8 +1346,68 @@ class GameSidebar(QFrame):
         self.lbl_session_play.setText("00:00:00")
         self.lbl_total_play.setText("00:00:00")
 
+    def _on_autosave_toggled(self, enabled):
+        self.user_settings.set(config.USER_CONF_SIDEBAR_AUTOSAVE, enabled)
+        self.save_btn.setVisible(not enabled)
+        if enabled:
+            self._schedule_autosave()
+        else:
+            self._autosave_timer.stop()
+            self._text_edit_pending = False
+            self._text_edit_active = False
+
+    def _mark_text_edit_pending(self, *args):
+        if self.autosave_checkbox.isChecked() and self.current_game and not self._loading_game:
+            self._text_edit_pending = True
+            self._text_edit_active = True
+            self._autosave_timer.stop()
+
+    def _finish_text_edit(self):
+        self._text_edit_active = False
+        if self._text_edit_pending:
+            self._schedule_autosave()
+
+    def _schedule_autosave(self, *args):
+        if self.autosave_checkbox.isChecked() and self.current_game and not self._loading_game and not self._autosave_in_progress and not self._text_edit_active:
+            self._autosave_timer.start()
+
+    def _autosave(self):
+        if not self.autosave_checkbox.isChecked() or not self.current_game or self._loading_game or self._autosave_in_progress:
+            return
+        if not self.edit_name.text().strip():
+            return
+        if getattr(self, "_create_mode_defaults", None) is not None and (not self.edit_path.text().strip() or not (self.combo_prefix.currentText() or IS_WINDOWS)):
+            return
+        self._autosave_in_progress = True
+        try:
+            self.save_data(autosave=True)
+            self._text_edit_pending = False
+            self._text_edit_active = False
+        finally:
+            self._autosave_in_progress = False
+
+    def _flush_autosave(self):
+        if self._autosave_timer.isActive() or self._text_edit_pending:
+            self._autosave_timer.stop()
+            self._text_edit_active = False
+            self._autosave()
+
+    def _cancel(self):
+        self._flush_autosave()
+        self.on_close()
+
+    def hideEvent(self, event):
+        self._flush_autosave()
+        super().hideEvent(event)
+
     def eventFilter(self, obj, event):
-        """Close autocomplete popup if clicked somewhere outside"""
+        """Pass prefix wheel events to the sidebar and handle autocomplete clicks."""
+        if obj is self.combo_prefix:
+            if event.type() == QEvent.Wheel:
+                event.ignore()
+                QApplication.sendEvent(self.scroll_area.viewport(), event)
+                return True
+            return super().eventFilter(obj, event)
         if event.type() == QEvent.MouseButtonPress:
             if self.autocomplete_list.isVisible():
                 # Check if the click occurred inside the list or the edit box

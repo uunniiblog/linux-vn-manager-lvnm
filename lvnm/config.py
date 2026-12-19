@@ -1,13 +1,13 @@
 from pathlib import Path
 import tempfile
+from platform_profile import IS_WINDOWS, get_data_dir
 
-VERSION = 'v0.5.4'
-GIT_URL = 'https://github.com/uunniiblog/linux-vn-manager-lvnm'
+VERSION = 'v0.6.2'
 
 # Paths
 BASE_DIR = Path(__file__).parent.resolve()
 LOCALE_DIR = BASE_DIR / "locale"
-DATA_DIR = Path.home() / ".local" / "share" / "lvnm" 
+DATA_DIR = get_data_dir()
 WINE_RUNNERS_DIR = DATA_DIR / "runners" / "wine"
 # PROTON_RUNNERS_DIR = DATA_DIR / "runners" / "proton"
 PROTON_RUNNERS_DIR =  Path.home() / ".local" / "share" / "Steam" / "compatibilitytools.d"
@@ -15,6 +15,11 @@ DXVK_DIR = DATA_DIR / "runners" / "dxvk"
 PREFIXES_DIR = DATA_DIR / "prefixes"
 COVERS_DIR = DATA_DIR / "covers"
 LOG_DIR = DATA_DIR / "tracking"
+PC98_DIR = DATA_DIR / "emulation" / "pc98"
+PC98_SYSTEM_DIR = PC98_DIR / "system"
+PC98_BUNDLED_RETROARCH = Path("/app/libexec/lvnm-pc98/retroarch")
+PC98_BUNDLED_CORE = Path("/app/lib/lvnm/libretro/np2kai_libretro.so")
+PC98_BUNDLED_FONT = Path("/app/share/lvnm/pc98/font.bmp")
 
 # Files
 CODEC_SCRIPT = BASE_DIR / "vn_winestuff" / "codec.sh"
@@ -27,7 +32,13 @@ AFK_FILE = Path(tempfile.gettempdir()) / "lvnm" / "lvnm_afk_detection_file"
 TEMP_COVERS = Path(tempfile.gettempdir()) / "lvnm" / "search"
 GSYNC_METADATA = DATA_DIR / ".gsync_metadata.json"
 
+# Desktop scripts
+GNOME_EXTENSION_UUID = "lvnm-window-tracker@linux-vn-manager-lvnm"
+KWIN_SCRIPT_NAME = "timetracker-live-notifier"
+
 # URLS
+GIT_URL = 'https://github.com/uunniiblog/linux-vn-manager-lvnm'
+GIT_WIKI_URL = 'https://github.com/uunniiblog/linux-vn-manager-lvnm/wiki'
 LVNM_API_URL = "https://api.github.com/repos/uunniiblog/linux-vn-manager-lvnm/releases"
 KRON4EK_API_URL = "https://api.github.com/repos/Kron4ek/Wine-Builds/releases"
 PROTONGE_API_URL = "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases"
@@ -39,11 +50,13 @@ STEAM_CDN = "https://cdn.akamai.steamstatic.com/steam/apps"
 VNDB_SITE_URL = "https://vndb.org/{vndbid}"
 SGDB_SITE_URL = "https://www.steamgriddb.com/game/{sgdbid}"
 EGS_SITE_URL = "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/kensaku.php?category=game&word_category=name&word={jpname}"
+EGS_V2_SITE_URL = "https://erogamescape.tailb5951c.ts.net/v2/kensaku.php?category=game&q={jpname}"
 WINEPREFIX_URL = "https://www.vnwiki.xyz/linux/wineprefixes.html"
 GDRIVE_DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code"
 GDRIVE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GDRIVE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 GDRIVE_SCOPES = "https://www.googleapis.com/auth/drive.file"
+GDRIVE_SETUP_GUIDE = "https://github.com/uunniiblog/linux-vn-manager-lvnm/wiki/Google-Drive-Cloud-Project-Setup"
 
 # Codec List
 CODEC_LIST = [
@@ -177,12 +190,14 @@ USER_CONF_GLOBAL_VARIABLES = "global_env_var"
 USER_CONF_FONT_FOLDER = "font_folder"
 USER_CONF_GAMESCOPE_ENABLED = "gamescope_enabled"
 USER_CONF_GAMESCOPE_PARAMS = "gamescope_params"
+USER_CONF_AUTO_DPI_UTILITIES = "auto_dpi_utilities"
 USER_CONF_RT_UPSCALER_ENABLED = "rt_upscaler_enabled"
 USER_CONF_RT_UPSCALER_PARAMS = "rt_upscaler_params"
 USER_CONF_SAVE_DATA_FOLDER = "save_folder"
 USER_CONF_ONE_GAME_PREFIX = "one_game_one_prefix"
 USER_CONF_LOG_LEVEL = "log_level"
 USER_CONF_UI_ZOOM = "ui_zoom"
+USER_CONF_SIDEBAR_AUTOSAVE = "sidebar_autosave"
 USER_CONF_TIMETRACKER = "timetracker"
 USER_CONF_SAVEDATA = "savedata_management"
 USER_CONF_TEXTHOOKER = "texthooker"
@@ -219,6 +234,11 @@ USER_CONF_EMULATION_PSP_PATH = "psp_path"
 USER_CONF_EMULATION_PSP_CONFIG = "psp_config"
 USER_CONF_EMULATION_SWITCH_PATH = "switch_path"
 USER_CONF_EMULATION_SWITCH_CONFIG = "switch_config"
+USER_CONF_EMULATION_PC98_USE_BUNDLED = "pc98_use_bundled"
+USER_CONF_EMULATION_PC98_PATH = "pc98_path"
+USER_CONF_EMULATION_PC98_CORE_PATH = "pc98_core_path"
+USER_CONF_EMULATION_PC98_SYSTEM_PATH = "pc98_system_path"
+USER_CONF_EMULATION_PC98_CONFIG = "pc98_config"
 
 # Emulation
 EMULATION_PSX = "emulation-psx"
@@ -226,12 +246,20 @@ EMULATION_PS2 = "emulation-ps2"
 EMULATION_PS3 = "emulation-ps3"
 EMULATION_PSP = "emulation-psp"
 EMULATION_SWITCH = "emulation-switch"
+EMULATION_PC98 = "emulation-pc98"
+
+# Native games
+NATIVE_PREFIX_NAME = "Native"
+NATIVE = "native"
+WINDOWS_PREFIX_NAME = "Windows"
+WINDOWS = "windows"
 
 # Available UI languages ("" = follow system locale)
 LANGUAGES = [
     {"code": "", "name": "System"},
     {"code": "en", "name": "English"},
     {"code": "de", "name": "Deutsch"},
+    {"code": "jp", "name": "日本語"},
 ]
 
 # User config
@@ -243,9 +271,10 @@ RT_UPSCALING_INSTALLED = False
 
 # Ensure directories exist
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-WINE_RUNNERS_DIR.mkdir(parents=True, exist_ok=True)
-# PROTON_RUNNERS_DIR.mkdir(parents=True, exist_ok=True) # Don't create in case steam not installed
-PREFIXES_DIR.mkdir(parents=True, exist_ok=True)
 COVERS_DIR.mkdir(parents=True, exist_ok=True)
-DXVK_DIR.mkdir(parents=True, exist_ok=True)
 LOG_DIR.mkdir(parents=True, exist_ok=True)
+if not IS_WINDOWS:
+    WINE_RUNNERS_DIR.mkdir(parents=True, exist_ok=True)
+    # PROTON_RUNNERS_DIR.mkdir(parents=True, exist_ok=True) # Don't create in case steam not installed
+    PREFIXES_DIR.mkdir(parents=True, exist_ok=True)
+    DXVK_DIR.mkdir(parents=True, exist_ok=True)
