@@ -96,6 +96,11 @@ class WindowsSystemUtils:
     def get_process_environ(_pid):
         return ""
 
+    @staticmethod
+    def get_pids_with_env(_pids, _key, _value):
+        """Windows can't read another process's environment."""
+        return set()
+
     @classmethod
     def find_window_by_env(cls, utils, _key, _value, process_name, cmdline_hint=None):
         """Windows can't read another process's environment so find the window by process name."""

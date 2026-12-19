@@ -23,6 +23,13 @@ class TrackerWorker(QThread):
         self.process_name = process_name
         self.log_file_name = log_file
         self.launch_id = launch_id
+        # (active window, belongs to this launch) for the last window checked in is_game_focused
+        self._launch_focus = (None, False)
+        # TEMPORARY: gamescope focus/overlay/input debug logging, remove after testing
+        self.gamescope_debug = None
+        if type(desktop_utils).__name__ == "GamescopeUtils":
+            from timetracker.gamescope_debug import GamescopeDebug
+            self.gamescope_debug = GamescopeDebug(launch_id)
 
         # Find executable
         if self.target_window_id and not self.process_name:
@@ -90,15 +97,29 @@ class TrackerWorker(QThread):
             return False
 
     def is_game_focused(self):
-        """ Checks if target ID is focused """
+        """ Checks if target ID is focused, or another window of the same launch (control bars, second windows) """
+        # TEMPORARY: gamescope focus/overlay/input debug logging, remove after testing
+        if self.gamescope_debug:
+            self.gamescope_debug.poll()
+
         target_id = self.target_window_id
         if not target_id:
             return False
 
         active_id = self.utils.get_active_window_id()
-        #print(f"active_id: {active_id}")
-        #print(f"self.target_window_id: {self.target_window_id}")
-        return str(active_id) == str(self.target_window_id)
+        if str(active_id) == str(target_id):
+            return True
+        if not self.launch_id or not active_id:
+            return False
+
+        # Read the active window's process environment only when the active window changes
+        if self._launch_focus[0] != active_id:
+            pid = str(self.utils.get_window_pid(active_id) or "")
+            belongs = pid.isdigit() and pid in SystemUtils.get_pids_with_env({pid}, config.LAUNCH_ID_ENV, self.launch_id)
+            self._launch_focus = (active_id, belongs)
+            if belongs:
+                logger.debug(f"Active window {active_id} is another window of {self.app_name}, counting it as focused")
+        return self._launch_focus[1]
     
     def run(self):
         """ Main loop logic to calculate active window focus """
@@ -224,9 +245,6 @@ class GamescopeWorker(TrackerWorker):
         # Pass None for window_id to the parent class
         super().__init__(None, app_name, process_name, desktop_utils, log_file, refresh_interval, save_interval, afk_timer, gamescope_ses=True, launch_id=launch_id)
         self.target_pid = target_pid
-        # TEMPORARY: gamescope focus/overlay/input debug logging, remove after testing
-        from timetracker.gamescope_debug import GamescopeDebug
-        self.gamescope_debug = GamescopeDebug(launch_id)
 
     def is_window_open(self):
         """

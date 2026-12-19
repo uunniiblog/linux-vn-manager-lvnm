@@ -7,10 +7,10 @@ import os
 import glob
 import time
 import logging
-import threading
 import config
-from Xlib import X, display
+from Xlib import X
 from timetracker.system_utils import SystemUtils
+from timetracker.gamescope_utils import open_display_with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -64,26 +64,10 @@ class GamescopeDebug:
         return opened
 
     def _open_display(self, name):
-        """python-xlib has no timeout and a stale X socket can accept the connection without ever answering, so open it in a helper thread."""
-        result = {}
-
-        def connect():
-            try:
-                result["display"] = display.Display(name)
-            except Exception as e:
-                result["error"] = e
-
-        thread = threading.Thread(target=connect, daemon=True, name=f"gamescope-debug-{name}")
-        thread.start()
-        thread.join(3)
-        if thread.is_alive():
-            logger.debug(f"[GamescopeDebug] X display {name} did not answer within 3 seconds, skipping it")
-            return None
-        if "error" in result:
-            logger.debug(f"[GamescopeDebug] Could not open X display {name}: {result['error']}")
-            return None
-        logger.debug(f"[GamescopeDebug] Opened X display {name}")
-        return result["display"]
+        dpy = open_display_with_timeout(name)
+        if dpy:
+            logger.debug(f"[GamescopeDebug] Opened X display {name}")
+        return dpy
 
     def _poll_display(self, name, dpy):
         root = dpy.screen().root

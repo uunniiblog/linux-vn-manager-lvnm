@@ -231,7 +231,9 @@ class LinuxSystemUtils:
         if not candidates:
             return None, None
 
-        pid, wid = max(candidates)
+        # Several windows from the launch (control bars, second windows): prefer the focused one, else the newest
+        active = str(utils.get_active_window_id())
+        pid, wid = next((c for c in candidates if str(c[1]) == active), max(candidates))
         logger.debug(f"find_window_by_env: {len(candidates)} window(s) with {key}, picked PID {pid} WID {wid}")
         return wid, utils.get_window_name(wid)
 
