@@ -8,9 +8,6 @@ from timetracker.system_utils import SystemUtils
 
 logger = logging.getLogger(__name__)
 
-# App id gamescope reports while Steam's own UI (library, Steam menu, Quick Access Menu) is in front
-STEAM_APP_ID = 769
-
 def open_display_with_timeout(name, timeout=3):
     """python-xlib has no timeout and a stale X socket can accept the connection without ever answering, so open it in a helper thread."""
     result = {}
@@ -73,11 +70,15 @@ class GamescopeUtils(DesktopUtilsInterface):
         prop = self.root.get_full_property(atom, X.AnyPropertyType) if atom else None
         return list(prop.value) if prop else []
 
-    def _focusable_windows(self):
-        """{window id: pid} from the (window, app id, pid) triples."""
+    def _focusable_triples(self):
+        """(window id, app id, pid) of every window gamescope can focus."""
         with self._lock:
             values = self._get_root_prop("GAMESCOPE_FOCUSABLE_WINDOWS")
-        return {values[i]: values[i + 2] for i in range(0, len(values) - 2, 3)}
+        return [tuple(values[i:i + 3]) for i in range(0, len(values) - 2, 3)]
+
+    def _focusable_windows(self):
+        """{window id: pid}"""
+        return {wid: pid for wid, _app, pid in self._focusable_triples()}
 
     def get_all_window_ids(self):
         if not self.display:
@@ -91,8 +92,10 @@ class GamescopeUtils(DesktopUtilsInterface):
         with self._lock:
             focused_app = self._get_root_prop("GAMESCOPE_FOCUSED_APP")
             focused_window = self._get_root_prop("GAMESCOPE_FOCUSED_WINDOW")
-        # Steam's UI in front (menus, Quick Access Menu, controller settings, library): no game window is active
-        active = None if not focused_app or focused_app[0] == STEAM_APP_ID or not focused_window else focused_window[0]
+        # The focused window only counts while its app has focus: with Steam's menus or Quick Access Menu over the game,
+        # the game window stays focused but the focused app is Steam's
+        window_apps = {wid: app for wid, app, _pid in self._focusable_triples()}
+        active = focused_window[0] if focused_window and focused_app and window_apps.get(focused_window[0]) == focused_app[0] else None
 
         focus = (focused_app[:1], active)
         if focus != self._last_focus:
