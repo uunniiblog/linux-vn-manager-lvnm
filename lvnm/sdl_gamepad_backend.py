@@ -290,6 +290,32 @@ class SDLGamepadBackend(QObject):
             self._close_gamepad()
             return
 
+        buttons, axis_directions = self._read_inputs()
+
+        # Only do actions when LVNM is focused
+        focused = self._app_focused()
+        active_repeat_action = ""
+        for binding in BUTTON_BINDINGS:
+            pressed = buttons[binding.index]
+            was_pressed = self._button_state.get(binding.index, False)
+            if pressed and not was_pressed and focused:
+                self._send(binding.action)
+            self._button_state[binding.index] = pressed
+            if pressed and binding.repeat and focused:
+                active_repeat_action = binding.action
+
+        for action, pressed in axis_directions.items():
+            was_pressed = self._direction_state.get(action, False)
+            if pressed and not was_pressed and focused:
+                self._send(action)
+            self._direction_state[action] = pressed
+            if pressed and focused:
+                active_repeat_action = action
+
+        self._update_repeat(active_repeat_action)
+
+    def _read_inputs(self):
+        """Refresh SDL's controller state and return ({button index: pressed}, {direction action: pressed})."""
         if self._api_version == 3:
             self._sdl.SDL_UpdateGamepads()
             get_button = self._sdl.SDL_GetGamepadButton
@@ -299,18 +325,7 @@ class SDLGamepadBackend(QObject):
             get_button = self._sdl.SDL_GameControllerGetButton
             get_axis = self._sdl.SDL_GameControllerGetAxis
 
-        # Only do actions when LVNM is focused
-        focused = self._app_focused()
-        active_repeat_action = ""
-        for binding in BUTTON_BINDINGS:
-            pressed = bool(get_button(self._gamepad, binding.index))
-            was_pressed = self._button_state.get(binding.index, False)
-            if pressed and not was_pressed and focused:
-                self._send(binding.action)
-            self._button_state[binding.index] = pressed
-            if pressed and binding.repeat and focused:
-                active_repeat_action = binding.action
-
+        buttons = {binding.index: bool(get_button(self._gamepad, binding.index)) for binding in BUTTON_BINDINGS}
         left_x = int(get_axis(self._gamepad, 0))
         left_y = int(get_axis(self._gamepad, 1))
         left_trigger = int(get_axis(self._gamepad, 4))
@@ -323,15 +338,15 @@ class SDLGamepadBackend(QObject):
             "previous_section": left_trigger > AXIS_THRESHOLD,
             "next_section": right_trigger > AXIS_THRESHOLD,
         }
-        for action, pressed in axis_directions.items():
-            was_pressed = self._direction_state.get(action, False)
-            if pressed and not was_pressed and focused:
-                self._send(action)
-            self._direction_state[action] = pressed
-            if pressed and focused:
-                active_repeat_action = action
+        return buttons, axis_directions
 
-        self._update_repeat(active_repeat_action)
+    def input_held(self) -> bool:
+        """Whether a mapped controller button or stick direction is down right now, read from SDL at the time of the call. Triggers don't count."""
+        if self._gamepad is None:
+            return False
+        self._sdl.SDL_PumpEvents()
+        buttons, axis_directions = self._read_inputs()
+        return any(buttons.values()) or any(pressed for action, pressed in axis_directions.items() if action.startswith("navigate_"))
 
     def _send(self, action: str):
         """Emit an action once the current timer call returns, so polling keeps running inside dialogs it opens with exec()."""

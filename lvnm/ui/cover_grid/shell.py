@@ -1,5 +1,5 @@
 import config
-from PySide6.QtCore import QByteArray, QSettings, Qt, Signal
+from PySide6.QtCore import QByteArray, QEvent, QSettings, Qt, Signal
 from PySide6.QtWidgets import QApplication, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 from platform_profile import Feature
 from ui.cover_grid import theme
@@ -146,6 +146,8 @@ STYLE = """
 
 class CoverGridShell(QWidget):
     """Cover grid library shell: the desktop sidebar, resizable, with the cover grid games page and the desktop pages."""
+    # Navigation keys Steam Input's desktop layout sends for controller buttons; typed characters (on-screen keyboard) are never dropped
+    MIRRORED_KEYS = {Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_Space, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right}
     SPLITTER_KEY = "coverGridSplitter"
 
     def __init__(self, backend, theme_manager, platform, parent=None):
@@ -197,6 +199,26 @@ class CoverGridShell(QWidget):
         self.apply_theme()
         theme_manager.theme_changed.connect(self.apply_theme)
         backend.action_pressed.connect(self._on_gamepad_action)
+        # Keys dropped as Steam Input mirrors of a controller button, so their releases are dropped too
+        self._mirrored_keys = set()
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        """
+        Drop the keys Steam Input's desktop layout sends for controller buttons (A as Enter, B as Escape, the d-pad as arrows) on the Steam Deck:
+        LVNM already reads the controller itself, and the key would act a second time on the focused widget.
+        """
+        if event.type() in (QEvent.KeyPress, QEvent.KeyRelease) and event.spontaneous() and self.isVisible() and event.key() in self.MIRRORED_KEYS:
+            key = event.key()
+            if event.type() == QEvent.KeyRelease:
+                if key in self._mirrored_keys:
+                    if not event.isAutoRepeat():
+                        self._mirrored_keys.discard(key)
+                    return True
+            elif key in self._mirrored_keys or self.backend.input_held():
+                self._mirrored_keys.add(key)
+                return True
+        return super().eventFilter(watched, event)
 
     def apply_theme(self):
         """Apply the active theme palette to the shell style and repaint the pages."""
