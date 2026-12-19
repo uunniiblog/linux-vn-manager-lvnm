@@ -11,7 +11,6 @@ logger = logging.getLogger(__name__)
 # App id gamescope reports while Steam's own UI (library, Steam menu, Quick Access Menu) is in front
 STEAM_APP_ID = 769
 
-
 def open_display_with_timeout(name, timeout=3):
     """python-xlib has no timeout and a stale X socket can accept the connection without ever answering, so open it in a helper thread."""
     result = {}

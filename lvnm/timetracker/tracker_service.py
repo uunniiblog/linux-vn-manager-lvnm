@@ -2,7 +2,6 @@ import logging
 from PySide6.QtCore import QObject, Signal
 from timetracker.tracker_worker import TrackerWorker, GamescopeWorker
 from timetracker.utils_factory import get_desktop_utils
-from timetracker.gamescope_utils import GamescopeUtils
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +29,7 @@ class TrackerService(QObject):
             self.stop_tracking()
 
         # Gamescope sessions without Steam's focus properties have no window list, track the game's process instead
-        if isinstance(self.desktop_utils, GamescopeUtils) and not self.desktop_utils.has_window_list:
+        if not self.desktop_utils.has_window_list:
             logger.info("Gamescope detected: Using GamescopeWorker")
             self.worker = GamescopeWorker(wid, app_name, process_name, self.desktop_utils, log_file, refresh_timer, save_interval, afk_timer, launch_id=launch_id)
         else:
