@@ -1,18 +1,21 @@
 import re
 from datetime import datetime
-from PySide6.QtCore import QDateTime, QTimer, Qt
+from PySide6.QtCore import QCoreApplication, QDateTime, QTimer, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout, 
-    QHeaderView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, 
+    QAbstractItemView, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout,
+    QHeaderView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 )
 from game_process_manager import GameProcessManager
 from ui.bounded_combo_box import BoundedComboBox
 
 class TrackingEntriesTab(QWidget):
+    """Editable time tracking sessions of one game, shown as a table per day."""
+
     COLUMNS = ("Timestamp_Start", "Timestamp_End", "Duration", "ActiveTime", "App", "Title", "Status", "Tags")
 
     def __init__(self, log_manager, on_changed, parent=None, process_manager=None):
+        """Build the app picker, the scrollable day tables and the action buttons."""
         super().__init__(parent)
         self.log_manager = log_manager
         self.on_changed = on_changed
@@ -21,6 +24,7 @@ class TrackingEntriesTab(QWidget):
         self.process_manager.game_stopped.connect(self._update_mutation_state)
 
         layout = QVBoxLayout(self)
+        # App picker and refresh button
         controls = QHBoxLayout()
         self.app_combo = BoundedComboBox(max_height_ratio=0.7)
         self._last_app = None
@@ -34,6 +38,7 @@ class TrackingEntriesTab(QWidget):
         controls.addWidget(self.refresh_btn)
         layout.addLayout(controls)
 
+        # Scrollable day tables
         self.column_labels = [
             self.tr("Start"), self.tr("End"), self.tr("Duration"), self.tr("Active Time"),
             self.tr("App"), self.tr("Title"), self.tr("Status"), self.tr("Tags")
@@ -49,6 +54,7 @@ class TrackingEntriesTab(QWidget):
         self._selected_table = None
         layout.addWidget(self.entries_scroll, 1)
 
+        # Action buttons, Save on the right
         actions = QHBoxLayout()
         self.add_btn = QPushButton(self.tr("Add Entry"))
         self.delete_btn = QPushButton(self.tr("Delete Selected"))
@@ -81,9 +87,11 @@ class TrackingEntriesTab(QWidget):
         self._update_mutation_state()
 
     def _games_running(self):
+        """Whether any game is running, which locks the logs."""
         return bool(self.process_manager.active_runners)
 
     def _update_mutation_state(self, _name=None):
+        """Enable editing and the buttons only while no game is running."""
         editable = not self._games_running()
         self.add_btn.setEnabled(editable)
         self.delete_btn.setEnabled(editable and self._selected_entry() is not None)
@@ -98,9 +106,11 @@ class TrackingEntriesTab(QWidget):
             button.setToolTip(explanation)
 
     def selected_app(self):
+        """App of the selected log, or None."""
         return self.app_combo.currentData()
 
     def _app_activated(self, index):
+        """Ask for a new app name when New app is picked, or go back to the previous app."""
         if self.app_combo.itemData(index) is not None:
             return
         app = self._choose_new_app()
@@ -110,6 +120,7 @@ class TrackingEntriesTab(QWidget):
                 self.app_combo.setCurrentIndex(previous_index)
 
     def _choose_new_app(self):
+        """Ask for a new app name, add it to the picker and select it."""
         app, accepted = QInputDialog.getText(self, self.tr("New App"), self.tr("App name:"))
         if not accepted:
             return None
@@ -125,6 +136,7 @@ class TrackingEntriesTab(QWidget):
         return app
 
     def refresh_apps(self):
+        """Reload the app picker, most recently played first, keeping the selection."""
         if not self._resolve_pending_changes():
             return
         selected = self.selected_app()
@@ -151,6 +163,7 @@ class TrackingEntriesTab(QWidget):
         self.refresh_entries()
 
     def refresh_entries(self):
+        """Reload the selected app's sessions grouped into day tables, newest first."""
         self._clear_entries()
         app = self.selected_app()
         self._loaded_app = app
@@ -167,6 +180,7 @@ class TrackingEntriesTab(QWidget):
             QMessageBox.critical(self, self.tr("Tracking Error"), str(error))
             return
 
+        # Group sessions by day, newest first
         groups = {}
         for row_index, row in sorted(enumerate(sessions), key=lambda entry: entry[1].get("Timestamp_Start") or "", reverse=True):
             day = (row.get("Timestamp_Start") or "").split(" ")[0] or self.tr("Unknown date")
@@ -178,6 +192,7 @@ class TrackingEntriesTab(QWidget):
         self._update_delete_button()
 
     def _clear_entries(self):
+        """Remove every day table."""
         self.day_tables = []
         self._selected_table = None
         while self.entries_layout.count():
@@ -187,15 +202,18 @@ class TrackingEntriesTab(QWidget):
                 item.widget().deleteLater()
 
     def _add_day_table(self, day, entries):
+        """Add a heading and a fixed-height table with one day's sessions."""
         section = QWidget()
         section.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         section_layout = QVBoxLayout(section)
         section_layout.setContentsMargins(0, 0, 0, 0)
         section_layout.setSpacing(6)
+        # Day heading
         heading = QLabel(f"📅 {day}")
         heading.setStyleSheet("font-weight: bold; color: #3498db;")
         section_layout.addWidget(heading)
 
+        # Table sized to its contents so only the outer area scrolls
         table = QTableWidget(len(entries), len(self.COLUMNS))
         table.setHorizontalHeaderLabels(self.column_labels)
         table.setAlternatingRowColors(True)
@@ -210,6 +228,7 @@ class TrackingEntriesTab(QWidget):
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         table.horizontalHeader().setStretchLastSection(True)
+        # Rows remember their log index and original values; App is read-only
         for table_row, (row_index, row) in enumerate(entries):
             for column, key in enumerate(self.COLUMNS):
                 item = QTableWidgetItem(row.get(key) or "")
@@ -229,6 +248,7 @@ class TrackingEntriesTab(QWidget):
         self.day_tables.append(table)
 
     def _table_selection_changed(self, table):
+        """Keep only one row selected across all day tables."""
         if table.selectedItems():
             self._selected_table = table
             for other in self.day_tables:
@@ -241,6 +261,7 @@ class TrackingEntriesTab(QWidget):
         self._update_delete_button()
 
     def _show_entry_context_menu(self, table, position):
+        """Offer deleting the right clicked session."""
         if self._games_running():
             return
         item = table.itemAt(position)
@@ -253,6 +274,7 @@ class TrackingEntriesTab(QWidget):
             self.delete_selected()
 
     def _selected_entry(self):
+        """Log index and original row of the selected session, or None."""
         if self._selected_table is None:
             return None
         row = self._selected_table.currentRow()
@@ -260,9 +282,11 @@ class TrackingEntriesTab(QWidget):
         return item.data(Qt.UserRole) if item and self._selected_table.selectedItems() else None
 
     def _update_delete_button(self):
+        """Enable Delete Selected when a session is selected and no game runs."""
         self.delete_btn.setEnabled(not self._games_running() and self._selected_entry() is not None)
 
     def _app_changed(self):
+        """Load the newly picked app, or stay if pending changes were not resolved."""
         if not self._resolve_pending_changes():
             self.app_combo.blockSignals(True)
             self.app_combo.setCurrentIndex(self.app_combo.findData(self._loaded_app))
@@ -271,6 +295,7 @@ class TrackingEntriesTab(QWidget):
         self.refresh_entries()
 
     def _resolve_pending_changes(self):
+        """Ask to save, discard or cancel unsaved edits."""
         if not self._dirty:
             return True
         answer = QMessageBox.question(
@@ -287,6 +312,7 @@ class TrackingEntriesTab(QWidget):
         return True
 
     def _changed_rows(self):
+        """Edited sessions as (log index, original row, updated row)."""
         changes = []
         for table in self.day_tables:
             for table_row in range(table.rowCount()):
@@ -297,6 +323,7 @@ class TrackingEntriesTab(QWidget):
         return changes
 
     def _entry_changed(self, item):
+        """Resize the edited column and enable Save when something differs."""
         table = item.tableWidget()
         table.resizeColumnToContents(item.column())
         table.setMinimumWidth(table.verticalHeader().width() + sum(table.columnWidth(column) for column in range(table.columnCount())) + 8)
@@ -305,28 +332,11 @@ class TrackingEntriesTab(QWidget):
         self.save_btn.setEnabled(not self._games_running() and self._dirty)
 
     def _validate_row(self, row):
-        for label in ("Timestamp_Start", "Timestamp_End"):
-            try:
-                parsed = datetime.strptime(row[label], "%Y-%m-%d %H:%M:%S")
-                if parsed.strftime("%Y-%m-%d %H:%M:%S") != row[label]:
-                    raise ValueError
-            except ValueError:
-                raise ValueError(f"{label} must use YYYY-MM-DD HH:MM:SS.") from None
-        start = datetime.strptime(row["Timestamp_Start"], "%Y-%m-%d %H:%M:%S")
-        end = datetime.strptime(row["Timestamp_End"], "%Y-%m-%d %H:%M:%S")
-        if end < start:
-            raise ValueError("End time must be after start time.")
-        for label in ("Duration", "ActiveTime"):
-            if not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", row[label]):
-                raise ValueError(f"{label} must use H:MM:SS.")
-        if self.log_manager._duration_to_seconds(row["ActiveTime"]) > self.log_manager._duration_to_seconds(row["Duration"]):
-            raise ValueError("Active time cannot exceed duration.")
-        if any(any(character in value for character in ";\r\n") for value in row.values()):
-            raise ValueError("Entries cannot contain semicolons or line breaks.")
-        if row["App"] != self._loaded_app:
-            raise ValueError("The app column cannot be changed in this log.")
+        """Check an edited row against the loaded app's log."""
+        validate_tracking_row(self.log_manager, row, self._loaded_app)
 
     def save_changes(self):
+        """Validate and write the edited sessions, keeping the scroll position."""
         if self._games_running():
             return False
         changes = self._changed_rows()
@@ -351,6 +361,7 @@ class TrackingEntriesTab(QWidget):
         return True
 
     def _restore_scroll_position(self, app, position, attempts):
+        """Scroll back once the reloaded tables are tall enough, retrying a few times."""
         if self.selected_app() != app:
             return
         horizontal = self.entries_scroll.horizontalScrollBar()
@@ -362,6 +373,7 @@ class TrackingEntriesTab(QWidget):
         vertical.setValue(position[1])
 
     def add_entry(self):
+        """Add a manual session with the add entry dialog."""
         if self._games_running():
             return
         if not self._resolve_pending_changes():
@@ -382,6 +394,7 @@ class TrackingEntriesTab(QWidget):
         self.on_changed()
 
     def delete_selected(self):
+        """Delete the selected session after confirmation."""
         if self._games_running():
             return
         selection = self._selected_entry()
@@ -389,6 +402,7 @@ class TrackingEntriesTab(QWidget):
             return
         if not self._resolve_pending_changes():
             return
+        # Pending changes reloaded the tables: find the session again in the log
         if self._selected_entry() is None:
             row_index = selection[0]
             try:
@@ -412,6 +426,7 @@ class TrackingEntriesTab(QWidget):
         self.on_changed()
 
     def delete_log_file(self):
+        """Delete the selected app's whole log after confirmation."""
         if self._games_running():
             return
         app = self.selected_app()
@@ -439,8 +454,51 @@ class TrackingEntriesTab(QWidget):
         self.app_combo.blockSignals(False)
         self.on_changed()
 
+def validate_tracking_row(log_manager, row, app):
+    """Raise ValueError when an edited log row is not valid for the log of ``app``."""
+    for label in ("Timestamp_Start", "Timestamp_End"):
+        try:
+            parsed = datetime.strptime(row[label], "%Y-%m-%d %H:%M:%S")
+            if parsed.strftime("%Y-%m-%d %H:%M:%S") != row[label]:
+                raise ValueError
+        except ValueError:
+            raise ValueError(f"{label} must use YYYY-MM-DD HH:MM:SS.") from None
+    start = datetime.strptime(row["Timestamp_Start"], "%Y-%m-%d %H:%M:%S")
+    end = datetime.strptime(row["Timestamp_End"], "%Y-%m-%d %H:%M:%S")
+    if end < start:
+        raise ValueError("End time must be after start time.")
+    for label in ("Duration", "ActiveTime"):
+        if not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", row[label]):
+            raise ValueError(f"{label} must use H:MM:SS.")
+    if log_manager._duration_to_seconds(row["ActiveTime"]) > log_manager._duration_to_seconds(row["Duration"]):
+        raise ValueError("Active time cannot exceed duration.")
+    if any(any(character in value for character in ";\r\n") for value in row.values()):
+        raise ValueError("Entries cannot contain semicolons or line breaks.")
+    if row["App"] != app:
+        raise ValueError("The app column cannot be changed in this log.")
+
+def build_tracking_session(log_manager, app_name, start, end, active_text, title, tags):
+    """Session data for LogManager.save_session from a manual entry; raises ValueError with a message for the user."""
+    def tr(text):
+        return QCoreApplication.translate("AddTrackingSessionDialog", text)
+    duration = int((end - start).total_seconds())
+    active_text = active_text.strip()
+    if duration < 0 or not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", active_text):
+        raise ValueError(tr("Choose a valid time range and enter active time as H:MM:SS."))
+    active_seconds = log_manager._duration_to_seconds(active_text)
+    if active_seconds > duration:
+        raise ValueError(tr("Active time cannot exceed the time between start and end."))
+    title = title.strip() or app_name
+    tags = tags.strip()
+    if any(character in value for value in (title, tags) for character in ";\r\n"):
+        raise ValueError(tr("Title and tags cannot contain semicolons or line breaks."))
+    return {"start": start, "end": end, "duration": duration, "active_time": active_seconds, "app": app_name, "title": title, "status": "Manual", "tags": tags}
+
 class AddTrackingSessionDialog(QDialog):
+    """Dialog asking for the times, active time, title and tags of a manual session."""
+
     def __init__(self, app_name, title, log_manager, parent=None):
+        """Build the form, starting with the last hour."""
         super().__init__(parent)
         self.app_name = app_name
         self.log_manager = log_manager
@@ -448,6 +506,7 @@ class AddTrackingSessionDialog(QDialog):
         self.setWindowTitle(self.tr("Add Tracking Entry"))
 
         layout = QVBoxLayout(self)
+        # Session fields
         form = QFormLayout()
         now = QDateTime.currentDateTime()
         self.start_edit = QDateTimeEdit(now.addSecs(-3600))
@@ -466,33 +525,21 @@ class AddTrackingSessionDialog(QDialog):
         form.addRow(self.tr("Tags:"), self.tags_edit)
         layout.addLayout(form)
 
+        # Save and Cancel
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
     def accept(self):
+        """Close only when the entry is valid, keeping its session data."""
         start = self.start_edit.dateTime().toPython()
         end = self.end_edit.dateTime().toPython()
-        duration = int((end - start).total_seconds())
-        active_text = self.active_edit.text().strip()
-        if duration < 0 or not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", active_text):
-            QMessageBox.warning(self, self.tr("Invalid Entry"), self.tr("Choose a valid time range and enter active time as H:MM:SS."))
+        try:
+            self.session_data = build_tracking_session(
+                self.log_manager, self.app_name, start, end, self.active_edit.text(), self.title_edit.text(), self.tags_edit.text()
+            )
+        except ValueError as error:
+            QMessageBox.warning(self, self.tr("Invalid Entry"), str(error))
             return
-
-        active_seconds = self.log_manager._duration_to_seconds(active_text)
-        if active_seconds > duration:
-            QMessageBox.warning(self, self.tr("Invalid Entry"), self.tr("Active time cannot exceed the time between start and end."))
-            return
-
-        title = self.title_edit.text().strip() or self.app_name
-        tags = self.tags_edit.text().strip()
-        if any(character in value for value in (title, tags) for character in ";\r\n"):
-            QMessageBox.warning(self, self.tr("Invalid Entry"), self.tr("Title and tags cannot contain semicolons or line breaks."))
-            return
-
-        self.session_data = {
-            "start": start, "end": end, "duration": duration, "active_time": active_seconds,
-            "app": self.app_name, "title": title, "status": "Manual", "tags": tags
-        }
         super().accept()

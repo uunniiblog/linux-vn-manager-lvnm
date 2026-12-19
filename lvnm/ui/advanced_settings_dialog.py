@@ -273,17 +273,9 @@ class AdvancedSettingsDialog(QDialog):
             )
             return
 
-        prefixes = {
-            name: data
-            for name, data in PrefixManager.get_prefix_json().items()
-            if name != self.current_game.prefix and data.get("type") in ("wine", "proton")
-        }
-        if not prefixes:
-            QMessageBox.information(
-                self,
-                self.tr("No Target Prefix"),
-                self.tr("There are no other Wine or Proton prefixes available."),
-            )
+        targets = self.registry_copy_targets()
+        if not targets:
+            QMessageBox.information(self, self.tr("No Target Prefix"), self.tr("There are no other Wine or Proton prefixes available."))
             return
 
         dialog = QDialog(self)
@@ -291,7 +283,7 @@ class AdvancedSettingsDialog(QDialog):
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(self.tr("Target prefix:")))
         combo = QComboBox()
-        combo.addItems(sorted(prefixes))
+        combo.addItems(targets)
         layout.addWidget(combo)
         button_row = QHBoxLayout()
         button_row.addStretch()
@@ -306,30 +298,27 @@ class AdvancedSettingsDialog(QDialog):
         if dialog.exec() != QDialog.Accepted:
             return
 
-        console = ConsoleDialog(self)
-        console.setWindowTitle(self.tr("Copying Registry Data"))
-
-        cleanup = None
         try:
-            cleanup = RegeditManager.queue_registry_copy(
-                registry_path,
-                self.current_game.prefix,
-                combo.currentText(),
-                console,
-                game=self.current_game,
-            )
+            self.copy_registry_to(combo.currentText(), self)
         except Exception as exc:
             logger.exception("Registry copy failed")
             QMessageBox.critical(self, self.tr("Registry Copy Failed"), str(exc))
-            return
 
+    def registry_copy_targets(self):
+        """The other Wine or Proton prefixes the registry data can be copied to, sorted by name."""
+        prefixes = PrefixManager.get_prefix_json()
+        return sorted(name for name, data in prefixes.items() if name != self.current_game.prefix and data.get("type") in ("wine", "proton"))
+
+    def copy_registry_to(self, target_prefix, parent):
+        """Runs the registry copy in a console window over ``parent``. Errors while preparing the copy are raised to the caller."""
+        console = ConsoleDialog(parent)
+        console.setWindowTitle(self.tr("Copying Registry Data"))
+        registry_path = self.edit_registry_path.text().strip()
+        cleanup = RegeditManager.queue_registry_copy(registry_path, self.current_game.prefix, target_prefix, console, game=self.current_game)
         console.start_queue()
         console.exec()
         if cleanup:
             cleanup()
-
-        if not console.completed_successfully:
-            return
 
     def _restore_state(self):
         """Restores the window size and position from the previous session."""

@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QFileDialog, QCheckBox, QScrollArea, QFrame, 
     QPlainTextEdit, QGridLayout, QComboBox, QSizePolicy, QMenu
 )
-from PySide6.QtCore import Qt, QProcess, QSettings
+from PySide6.QtCore import QCoreApplication, Qt, QProcess, QSettings
 from datetime import datetime
 from prefix_manager import PrefixManager
 from game_manager import GameManager
@@ -137,10 +137,13 @@ class PrefixTab(QWidget):
             self.prefixes_list.setCurrentRow(-1)
 
     def on_delete(self):
-        prefix_str = self.get_selected_prefix()
+        self.delete_prefix(self.get_selected_prefix())
+
+    def delete_prefix(self, prefix_str):
+        """Delete the prefix and reload the list."""
         if not prefix_str:
             return
-        
+
         prefix = PrefixManager(prefix_str)
         confirm = QMessageBox.question(self, self.tr("Delete?"),
                                      self.tr("Delete Prefix {}?").format(prefix_str))
@@ -164,80 +167,82 @@ class PrefixTab(QWidget):
 
         dialog = EditPrefixDialog(prefix, self)
         if dialog.exec():
-            data = dialog.get_data()
-            fonts_path = data.get("fonts", None)
-            console = ConsoleDialog(self)
-            has_tasks = False
-
-            # Check if path exists
-            if prefix.check_prefix_exists() is False:
-                logger.error("[Error] Prefix Path doesn't exist")
-                QMessageBox.critical(self, self.tr("Error"), self.tr("Prefix Path does not exist"))
-                return
-            
-            # Handle Renaming first
-            if data["name"] != prefix.name:
-                success = prefix.rename_prefix(data["name"])
-                if not success:
-                    QMessageBox.warning(self, self.tr("Rename Failed"), 
-                                      self.tr("Could not rename prefix. Name might already exist."))
-                    return
-
-            # Handle Codecs
-            if data["codecs"]:
-                prefix.install_codecs(data["codecs"], executor=console)
-                has_tasks = True
-
-            # Handle Winetricks
-            if data["winetricks"]:
-                prefix.install_winetricks(data["winetricks"], executor=console)
-                has_tasks = True
-
-            # Handle Fonts
-            if fonts_path and prefix.fonts == False:
-                prefix.add_fonts(fonts_path, executor=console)
-                has_tasks = True
-
-            # Handle DPI
-            if data["dpi"] != prefix.dpi:
-                if data["dpi"]:
-                    prefix.set_prefix_dpi(disable=False, executor=console)
-                    prefix.dpi = True
-                else:
-                    # Reset to 96 DPI
-                    prefix.set_prefix_dpi(disable=True, executor=console)
-                    prefix.dpi = False
-                has_tasks = True
-
-            # Handle Wayland Driver change
-            if data["wayland"] != prefix.wayland_driver:
-                if data["wayland"]:
-                    prefix.enable_wayland_driver(executor=console)
-                    prefix.wayland_driver = True
-                else:
-                    prefix.disable_wayland_driver(executor=console)
-                    prefix.wayland_driver = False
-                has_tasks = True
-
-            if has_tasks:
-                console.start_queue()
-                console.exec()
-            else:
-                logger.debug("No task changes in prefix.")
-
-            # Update the date and metadata one last time
-            prefix.card.update_date = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-
-            try:
-                prefix._save_metadata()
-            except RuntimeError as e:
-                QMessageBox.critical(
-                    self,
-                    self.tr("Error"),
-                    self.tr(str(e))
-                )
-            
+            self.apply_prefix_edit(self, prefix, dialog.get_data())
             self.refresh_list()
+
+    @staticmethod
+    def apply_prefix_edit(parent, prefix, data):
+        """Apply the edit form then queue the wine tasks in a console window."""
+        def tr(text):
+            return QCoreApplication.translate("PrefixTab", text)
+
+        fonts_path = data.get("fonts", None)
+        console = ConsoleDialog(parent)
+        has_tasks = False
+
+        # Check if path exists
+        if prefix.check_prefix_exists() is False:
+            logger.error("[Error] Prefix Path doesn't exist")
+            QMessageBox.critical(parent, tr("Error"), tr("Prefix Path does not exist"))
+            return False
+
+        # Handle Renaming first
+        if data["name"] != prefix.name:
+            success = prefix.rename_prefix(data["name"])
+            if not success:
+                QMessageBox.warning(parent, tr("Rename Failed"), tr("Could not rename prefix. Name might already exist."))
+                return False
+
+        # Handle Codecs
+        if data["codecs"]:
+            prefix.install_codecs(data["codecs"], executor=console)
+            has_tasks = True
+
+        # Handle Winetricks
+        if data["winetricks"]:
+            prefix.install_winetricks(data["winetricks"], executor=console)
+            has_tasks = True
+
+        # Handle Fonts
+        if fonts_path and prefix.fonts == False:
+            prefix.add_fonts(fonts_path, executor=console)
+            has_tasks = True
+
+        # Handle DPI
+        if data["dpi"] != prefix.dpi:
+            if data["dpi"]:
+                prefix.set_prefix_dpi(disable=False, executor=console)
+                prefix.dpi = True
+            else:
+                # Reset to 96 DPI
+                prefix.set_prefix_dpi(disable=True, executor=console)
+                prefix.dpi = False
+            has_tasks = True
+
+        # Handle Wayland Driver change
+        if data["wayland"] != prefix.wayland_driver:
+            if data["wayland"]:
+                prefix.enable_wayland_driver(executor=console)
+                prefix.wayland_driver = True
+            else:
+                prefix.disable_wayland_driver(executor=console)
+                prefix.wayland_driver = False
+            has_tasks = True
+
+        if has_tasks:
+            console.start_queue()
+            console.exec()
+        else:
+            logger.debug("No task changes in prefix.")
+
+        # Update the date and metadata one last time
+        prefix.card.update_date = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+        try:
+            prefix._save_metadata()
+        except RuntimeError as e:
+            QMessageBox.critical(parent, tr("Error"), tr(str(e)))
+        return True
 
     def on_add(self):
         # Now calling the instance method without passing self
@@ -250,60 +255,62 @@ class PrefixTab(QWidget):
         # We use 'self' directly as the parent widget
         dialog = CreatePrefixDialog(self)
         if dialog.exec():
-            data = dialog.get_data()
-            name = data["name"]
-            fonts_path = data.get("fonts", None)
-            dpi = data.get("dpi", False)
-            wayland = data.get("wayland", False)
-            threetwop = data.get("32bit", False)
-            
-            # Check if it already exists in JSON
-            if PrefixManager.get_prefix_info(name) or PrefixManager.is_virtual_prefix_name(name):
-                QMessageBox.warning(self, self.tr("Error"), self.tr("Prefix '{}' already exists.").format(name))
-                return None
-                
-            # Instantiate Manager
-            prefix = PrefixManager(name)
-            
-            # Prepare the Console
-            console = ConsoleDialog(self)
-            console.setWindowTitle(self.tr("Creating Prefix: {}").format(name))
-            
-            # Add tasks to queue
-            try:
-                success = prefix.create_prefix(
-                    runner_path=data["runner_path"], 
-                    codecs=data["codecs"], 
-                    winetricks=data["winetricks"],
-                    dpi=dpi,
-                    wayland=wayland,
-                    threetwop=threetwop,
-                    executor=console
-                )
-            except RuntimeError as e:
-                QMessageBox.critical(
-                    self,
-                    self.tr("Error"),
-                    self.tr(str(e))
-                )
-                return None
-            
-            if success:
-                if fonts_path:
-                    prefix.add_fonts(fonts_path, executor=console)
-                if dpi:
-                    prefix.set_prefix_dpi(executor=console)             
-                if wayland:
-                    prefix.enable_wayland_driver(executor=console)
-                if prefix.type == "wine":
-                    prefix.install_dxvk(executor=console)
-                    
-                console.start_queue()
-                console.exec()
-                return name
-            else:
-                QMessageBox.warning(self, self.tr("Error"), self.tr("Failed to prepare prefix creation."))
-                return None
+            return PrefixTab.create_prefix(self, dialog.get_data())
+        return None
+
+    @staticmethod
+    def create_prefix(parent, data):
+        """Create a prefix from the create form and runs the wine tasks in a console window."""
+        def tr(text):
+            return QCoreApplication.translate("PrefixTab", text)
+
+        name = data["name"]
+        fonts_path = data.get("fonts", None)
+        dpi = data.get("dpi", False)
+        wayland = data.get("wayland", False)
+        threetwop = data.get("32bit", False)
+
+        # Check if it already exists in JSON
+        if PrefixManager.get_prefix_info(name) or PrefixManager.is_virtual_prefix_name(name):
+            QMessageBox.warning(parent, tr("Error"), tr("Prefix '{}' already exists.").format(name))
+            return None
+
+        # Instantiate Manager
+        prefix = PrefixManager(name)
+
+        # Prepare the Console
+        console = ConsoleDialog(parent)
+        console.setWindowTitle(tr("Creating Prefix: {}").format(name))
+
+        # Add tasks to queue
+        try:
+            success = prefix.create_prefix(
+                runner_path=data["runner_path"],
+                codecs=data["codecs"],
+                winetricks=data["winetricks"],
+                dpi=dpi,
+                wayland=wayland,
+                threetwop=threetwop,
+                executor=console
+            )
+        except RuntimeError as e:
+            QMessageBox.critical(parent, tr("Error"), tr(str(e)))
+            return None
+
+        if success:
+            if fonts_path:
+                prefix.add_fonts(fonts_path, executor=console)
+            if dpi:
+                prefix.set_prefix_dpi(executor=console)
+            if wayland:
+                prefix.enable_wayland_driver(executor=console)
+            if prefix.type == "wine":
+                prefix.install_dxvk(executor=console)
+
+            console.start_queue()
+            console.exec()
+            return name
+        QMessageBox.warning(parent, tr("Error"), tr("Failed to prepare prefix creation."))
         return None
 
     def get_selected_prefix(self):
@@ -313,24 +320,24 @@ class PrefixTab(QWidget):
             return None
         return current.data(Qt.UserRole)
 
-    def run_utility(self, command: str):
-        prefix_name = self.get_selected_prefix()
+    def run_utility(self, command: str, prefix_name=None):
+        prefix_name = prefix_name or self.get_selected_prefix()
         if not prefix_name:
             logger.debug("No prefix selected for utility.")
             return
         runner = LauncherWineGame("UtilityMode")
         runner.run_in_prefix(command, prefix_name)
 
-    def run_bash_utility(self):
-        prefix_name = self.get_selected_prefix()
+    def run_bash_utility(self, prefix_name=None):
+        prefix_name = prefix_name or self.get_selected_prefix()
         if not prefix_name:
             logger.debug("No prefix selected for utility.")
             return
         runner = LauncherWineGame("UtilityMode")
         runner.open_terminal(prefix_name)
 
-    def browse_files(self):
-        prefix_name = self.get_selected_prefix()
+    def browse_files(self, prefix_name=None):
+        prefix_name = prefix_name or self.get_selected_prefix()
         if not prefix_name:
             return
         prefix = PrefixManager(prefix_name)

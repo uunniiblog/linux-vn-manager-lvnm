@@ -1,9 +1,9 @@
-
 import ctypes
 import ctypes.util
 import logging
 from dataclasses import dataclass
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +189,8 @@ class SDLGamepadBackend(QObject):
             self._sdl.SDL_GameControllerUpdate.argtypes = []
 
     def _initialize_sdl(self) -> bool:
+        # SDL otherwise installs its own SIGINT/SIGTERM handlers that only post a quit event nobody reads, keeps ctrl c working
+        self._sdl.SDL_SetHint(b"SDL_NO_SIGNAL_HANDLERS", b"1")
         result = self._sdl.SDL_InitSubSystem(SDL_INIT_GAMEPAD)
         succeeded = bool(result) if self._api_version == 3 else result == 0
         if not succeeded:
@@ -297,14 +299,16 @@ class SDLGamepadBackend(QObject):
             get_button = self._sdl.SDL_GameControllerGetButton
             get_axis = self._sdl.SDL_GameControllerGetAxis
 
+        # Only do actions when LVNM is focused
+        focused = self._app_focused()
         active_repeat_action = ""
         for binding in BUTTON_BINDINGS:
             pressed = bool(get_button(self._gamepad, binding.index))
             was_pressed = self._button_state.get(binding.index, False)
-            if pressed and not was_pressed:
-                self.action_pressed.emit(binding.action)
+            if pressed and not was_pressed and focused:
+                self._send(binding.action)
             self._button_state[binding.index] = pressed
-            if pressed and binding.repeat:
+            if pressed and binding.repeat and focused:
                 active_repeat_action = binding.action
 
         left_x = int(get_axis(self._gamepad, 0))
@@ -321,13 +325,22 @@ class SDLGamepadBackend(QObject):
         }
         for action, pressed in axis_directions.items():
             was_pressed = self._direction_state.get(action, False)
-            if pressed and not was_pressed:
-                self.action_pressed.emit(action)
+            if pressed and not was_pressed and focused:
+                self._send(action)
             self._direction_state[action] = pressed
-            if pressed:
+            if pressed and focused:
                 active_repeat_action = action
 
         self._update_repeat(active_repeat_action)
+
+    def _send(self, action: str):
+        """Emit an action once the current timer call returns, so polling keeps running inside dialogs it opens with exec()."""
+        QTimer.singleShot(0, self, lambda: self.action_pressed.emit(action))
+
+    @staticmethod
+    def _app_focused() -> bool:
+        """Whether one of LVNM's windows is the active window."""
+        return QGuiApplication.applicationState() == Qt.ApplicationActive
 
     def _update_repeat(self, action: str):
         if action == self._repeat_action:
@@ -342,8 +355,8 @@ class SDLGamepadBackend(QObject):
             self._repeat_timer.start()
 
     def _emit_repeat(self):
-        if self._repeat_action:
-            self.action_pressed.emit(self._repeat_action)
+        if self._repeat_action and self._app_focused():
+            self._send(self._repeat_action)
 
     def _stop_repeat(self):
         self._repeat_delay.stop()

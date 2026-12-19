@@ -90,6 +90,7 @@ class EmulationTab(SettingsPage):
             ),
         ]
 
+        self.emulator_definitions = emulator_definitions
         self.emulation_widgets = {}
 
         for i, (display_name, path_key, cli_key, path_placeholder) in enumerate(emulator_definitions):
@@ -130,6 +131,7 @@ class EmulationTab(SettingsPage):
             "Press F12 for NP2kai's menu. Press F1 for retroarch menu."
         ))
         pc98_note.setWordWrap(True)
+        self.pc98_note = pc98_note
         pc98_note.setStyleSheet("color: #888; font-style: italic;")
         emulation_layout.addRow(pc98_note)
 
@@ -137,6 +139,7 @@ class EmulationTab(SettingsPage):
         use_bundled = QCheckBox(self.tr("Use the flatpak bundled RetroArch and NP2kai core"))
         use_bundled.setChecked(is_flatpak and emulation_settings.get(config.USER_CONF_EMULATION_PC98_USE_BUNDLED, False))
         use_bundled.setEnabled(is_flatpak)
+        self.pc98_use_bundled = use_bundled
         emulation_layout.addRow(use_bundled)
 
         pc98_path_row = QHBoxLayout()

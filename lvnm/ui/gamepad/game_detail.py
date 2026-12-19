@@ -1,1365 +1,851 @@
 import logging
-import re
-import shlex
 import config
+import shiboken6
 from pathlib import Path
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (
-    QApplication,
-    QCheckBox,
-    QComboBox,
-    QFileDialog,
-    QFormLayout,
-    QGridLayout,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QSpinBox,
-    QStackedWidget,
-    QTabBar,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 from game_manager import GameManager
+from platform_profile import Feature
 from prefix_manager import PrefixManager
+from savedata_manager import SavedataManager
 from settings_manager import SettingsManager
 from system_utils import SystemUtils
 from ui.advanced_settings_dialog import AdvancedSettingsDialog
-from ui.env_var_manager_dialog import EnvVarManagerDialog
-from ui.game_list_item import AddLabelDialog
-from ui.image_management_dialog import ImageManagementDialog
-from ui.prefix_tab import PrefixTab
-from ui.savedata_config_dialog import SavedataConfigDialog
 from model.game_card import SavedataConfig
+from timetracker.system_utils import SystemUtils as TimetrackerSystemUtils
+from ui.gamepad import message_box, upscaler_options
+from ui.gamepad.env_vars import GamepadEnvVars
 from ui.gamepad.game_actions import GamepadGameActions
+from ui.gamepad.hints import hint, GAME_DETAIL_CATEGORIES, GAME_DETAIL_ROWS
+from ui.gamepad.image_picker import GamepadImagePicker
+from ui.gamepad.metadata_search import MetadataSearchMixin, running_workers
+from ui.gamepad.savedata import GamepadSavedataConfig, savedata_summary
+from ui.gamepad.scaling import px
+from ui.gamepad.settings_panel import GamepadSettingsPanel
 
 logger = logging.getLogger(__name__)
 
-class ResponsiveArtworkLabel(QLabel):
-    """Render artwork from its source whenever the label itself changes size."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._source = QPixmap()
-        self._render_timer = QTimer(self)
-        self._render_timer.setSingleShot(True)
-        self._render_timer.setInterval(20)
-        self._render_timer.timeout.connect(self._render_source)
-
-    def set_source(self, pixmap):
-        self._source = pixmap
-        if pixmap.isNull():
-            self.clear()
-            return
-        self._render_source()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if not self._source.isNull():
-            self._render_timer.start()
-
-    def sizeHint(self):
-        return QSize(0, self.height())
-
-    def minimumSizeHint(self):
-        return QSize(0, self.minimumHeight())
-
-    def _render_source(self):
-        if self._source.isNull() or self.width() <= 0 or self.height() <= 0:
-            return
-        width = self.width()
-        height = self.height()
-        scaled = self._source.scaled(width, height, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-        x = max(0, (scaled.width() - width) // 2)
-        y = max(0, (scaled.height() - height) // 2)
-        self.setPixmap(scaled.copy(x, y, width, height))
-
-class ResponsiveGridWidget(QWidget):
-    """Reflow child widgets into as many columns as the current width permits."""
-
-    def __init__(self, minimum_cell_width, maximum_columns=None, balance_last_row=False, parent=None):
-        super().__init__(parent)
-        self.minimum_cell_width = minimum_cell_width
-        self.maximum_columns = maximum_columns
-        self.balance_last_row = balance_last_row
-        self.widgets = []
-        self.columns = 1
-        self.grid = QGridLayout(self)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setHorizontalSpacing(8)
-        self.grid.setVerticalSpacing(6)
-
-    def add_widget(self, widget):
-        self.widgets.append(widget)
-        self._reflow()
-
-    def clear(self):
-        for widget in self.widgets:
-            self.grid.removeWidget(widget)
-            widget.deleteLater()
-        self.widgets.clear()
-
-    def _reflow(self):
-        widgets = [
-            widget for widget in self.widgets
-            if not widget.property("responsiveExcluded")
-        ]
-        if not widgets:
-            return
-        widest = max(widget.sizeHint().width() for widget in widgets)
-        cell_width = max(self.minimum_cell_width, widest + 12)
-        spacing = self.grid.horizontalSpacing()
-        available = max(cell_width, self.contentsRect().width())
-        columns = max(1, (available + spacing) // (cell_width + spacing))
-        if self.maximum_columns:
-            columns = min(columns, self.maximum_columns)
-        columns = min(columns, len(widgets))
-        if self.balance_last_row:
-            # Avoid layouts such as 4 + 4 + 1. Giving up one column usually
-            # produces a much more intentional-looking 3 + 3 + 3 or 5 + 4.
-            while columns > 1:
-                last_row = len(widgets) % columns
-                if not last_row or last_row * 2 > columns:
-                    break
-                columns -= 1
-        if columns == self.columns and self.grid.count() == len(widgets):
-            return
-        self.columns = columns
-        for widget in self.widgets:
-            self.grid.removeWidget(widget)
-        for index, widget in enumerate(widgets):
-            self.grid.addWidget(widget, index // columns, index % columns)
-        self.grid.invalidate()
-        self.updateGeometry()
-
-    def refresh(self):
-        self._reflow()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._reflow()
-
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        return QSize(self.minimum_cell_width, hint.height())
-
-class CurrentPageStack(QStackedWidget):
-    """Only let the active page contribute to the enclosing scroll height."""
-
-    def sizeHint(self):
-        current = self.currentWidget()
-        return current.sizeHint() if current else super().sizeHint()
-
-    def minimumSizeHint(self):
-        current = self.currentWidget()
-        return current.minimumSizeHint() if current else super().minimumSizeHint()
-
-    def setCurrentIndex(self, index):
-        super().setCurrentIndex(index)
-        self.updateGeometry()
-
-class GamepadGameDetail(QWidget):
-    """Full game editor shown inside the Games tab stack, never as a modal."""
-
+class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
+    """Game settings in a two-pane, controller-first layout: categories on the left, rows on the right."""
     back_requested = Signal()
     game_changed = Signal(str)
     reload_requested = Signal(str)
 
-    SECTION_NAMES = (
-        "Environment",
-        "Upscaling",
-        "Advanced",
-        "Images",
-        "Wine tools",
-    )
-
     def __init__(self, card, backend, parent=None):
-        super().__init__(parent)
-        self.setObjectName("gamepadGameDetail")
+        """Load the game's state, connect to process and sync signals and build the categories."""
+        super().__init__("gamepadGameDetail", parent)
         self.card = card
         self.original_name = card.name
+        self.tracking_stats = {}
         self.backend = backend
         self.settings = SettingsManager()
+        self._init_metadata_search()
         self.actions = GamepadGameActions(self)
         self.actions.changed.connect(self._action_changed)
         self.actions.deleted.connect(self.back_requested.emit)
         self.actions.process_manager.game_started.connect(self._running_state_changed)
         self.actions.process_manager.game_stopped.connect(self._running_state_changed)
+        self.actions.process_manager.tracking_updated.connect(self._tracking_updated)
+        SavedataManager.get_instance().gdrive_sync_succeeded.connect(self._savedata_synced)
         self.prefixes = PrefixManager.get_all_prefixes()
-        self.env_checkboxes = {}
-        self.wine_only_action_buttons = []
-        self._controller_focus_widget = None
-        self._section_navigation_pending = False
-        self._detail_entry_pending = True
-        self._choice_apply = None
-        self._choice_return_widget = None
-        self._initializing = True
+        self.advanced_engine = self._create_engine()
+        profile, crop_top = upscaler_options.parse_common(card.rtUpscaler.parameters)
+        self.upscaler_profile = profile
+        self.upscaler_crop_top = crop_top
+        self.upscaler_extra = upscaler_options.strip_common(card.rtUpscaler.parameters)
+        # Autosave shortly after the last change
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
         self._autosave_timer.setInterval(500)
         self._autosave_timer.timeout.connect(self._perform_autosave)
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        self.view_stack = CurrentPageStack()
-        outer.addWidget(self.view_stack)
+        # Prefix creator and image picker pages shown in place of the rows
+        self.prefix_creator = None
+        self.image_picker = GamepadImagePicker()
+        self.image_picker.finished.connect(self._apply_images)
+        self.image_picker.cancelled.connect(self._close_overlay)
+        self.image_picker.search_edit_requested.connect(self._edit_image_search)
+        self.image_picker.hints_changed.connect(self.hints_changed)
+        self.view_stack.addWidget(self.image_picker)
 
-        self.detail_page = QWidget()
-        root = QVBoxLayout(self.detail_page)
-        root.setContentsMargins(28, 20, 28, 18)
-        root.setSpacing(14)
-        self.view_stack.addWidget(self.detail_page)
+        self._rebuild_categories()
+        self._update_header()
 
-        toolbar = QHBoxLayout()
-        self.back_button = QPushButton(self.tr("← Back"))
+    # ----- construction -----
+
+    def _create_engine(self):
+        """The hidden advanced-settings dialog stays the model for launch options so its saving rules are reused."""
+        engine = AdvancedSettingsDialog(self._prefix_type(), self.card, self)
+        engine.hide()
+        return engine
+
+    def _build_header(self, root):
+        """Build the back button, cover, title, subtitle and play button."""
+        header = QHBoxLayout()
+        header.setSpacing(px(18))
+        # Back button
+        self.back_button = QPushButton(self.tr("←"))
         self.back_button.setObjectName("gamepadBackButton")
+        self.back_button.setFocusPolicy(Qt.NoFocus)
         self.back_button.clicked.connect(self._leave_detail)
-        self.title = QLabel(card.name)
-        self.title.setObjectName("gamepadDetailTitle")
-        self.title.setWordWrap(True)
-        self.play_button = QPushButton(self.tr("▶ Play"))
-        self.play_button.setObjectName("gamepadPlayButton")
-        self.play_button.clicked.connect(lambda: self.actions.toggle_game(self.card))
-        toolbar.addWidget(self.back_button)
-        toolbar.addWidget(self.title, 1)
-        toolbar.addWidget(self.play_button)
-        root.addLayout(toolbar)
-
-        self.detail_scroll = QScrollArea()
-        self.detail_scroll.setObjectName("gamepadDetailScroll")
-        self.detail_scroll.setWidgetResizable(True)
-        self.detail_scroll.setFrameShape(QScrollArea.NoFrame)
-        self.detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.detail_content = QWidget()
-        self.detail_layout = QVBoxLayout(self.detail_content)
-        self.detail_layout.setContentsMargins(0, 0, 0, 0)
-        self.detail_layout.setSpacing(18)
-        self.detail_layout.setAlignment(Qt.AlignTop)
-        self.detail_scroll.setWidget(self.detail_content)
-        root.addWidget(self.detail_scroll, 1)
-
-        self.layout_art = ResponsiveArtworkLabel()
-        self.layout_art.setObjectName("gamepadDetailLayoutArt")
-        self.layout_art.setAlignment(Qt.AlignCenter)
-        self.layout_art.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.layout_art.hide()
-        self._layout_pixmap = QPixmap()
-        self.detail_layout.addWidget(self.layout_art)
-
-        overview_widget = QWidget()
-        overview_widget.setSizePolicy(
-            QSizePolicy.Expanding, QSizePolicy.Maximum
-        )
-        overview = QHBoxLayout(overview_widget)
-        overview.setContentsMargins(0, 0, 0, 0)
-        overview.setSpacing(24)
+        header.addWidget(self.back_button, 0, Qt.AlignTop)
+        # Cover thumbnail
         self.cover = QLabel()
         self.cover.setObjectName("gamepadDetailCover")
-        self.cover.setFixedSize(220, 330)
+        self.cover.setFixedSize(px(72), px(108))
         self.cover.setAlignment(Qt.AlignCenter)
-        overview.addWidget(self.cover, 0, Qt.AlignTop)
+        header.addWidget(self.cover)
+        # Title and subtitle
+        titles = QVBoxLayout()
+        titles.setSpacing(px(4))
+        self.title = QLabel()
+        self.title.setObjectName("gamepadDetailTitle")
+        self.subtitle = QLabel()
+        self.subtitle.setObjectName("gamepadDetailSubtitle")
+        titles.addStretch()
+        titles.addWidget(self.title)
+        titles.addWidget(self.subtitle)
+        titles.addStretch()
+        header.addLayout(titles, 1)
+        # Play / Stop button
+        self.play_button = QPushButton()
+        self.play_button.setObjectName("gamepadPlayButton")
+        self.play_button.setFocusPolicy(Qt.NoFocus)
+        self.play_button.clicked.connect(lambda: self.actions.toggle_game(self.card))
+        header.addWidget(self.play_button, 0, Qt.AlignVCenter)
+        root.addLayout(header)
 
-        info = QVBoxLayout()
-        fields_box = QGroupBox(self.tr("Game"))
-        fields = QFormLayout(fields_box)
-        fields.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        self.name_edit = QLineEdit(card.name)
-        self.path_edit = QLineEdit(card.path)
-        path_row = QHBoxLayout()
-        path_row.addWidget(self.path_edit)
-        self.path_browse_button = QPushButton(self.tr("Browse"))
-        self.path_browse_button.clicked.connect(self._browse_executable)
-        path_row.addWidget(self.path_browse_button)
-        # Keep the combo as the data model, but do not expose its arrow-driven
-        # editing in controller mode. Prefix choice happens on a dedicated page.
-        self.prefix_combo = QComboBox(self.detail_page)
-        self.prefix_combo.addItems(self.prefixes.keys())
-        self.prefix_combo.setCurrentText(card.prefix)
-        self.prefix_combo.currentTextChanged.connect(self._prefix_changed)
-        self.prefix_combo.hide()
-        prefix_row = QHBoxLayout()
-        self.prefix_button = QPushButton(card.prefix)
-        self.prefix_button.setObjectName("gamepadPrefixButton")
-        self.prefix_button.clicked.connect(self._show_prefix_page)
-        prefix_row.addWidget(self.prefix_button, 1)
-        self.add_prefix_button = QPushButton(self.tr("Add prefix"))
-        self.add_prefix_button.clicked.connect(self._add_prefix)
-        prefix_row.addWidget(self.add_prefix_button)
-        self.metadata_edit = QLineEdit(card.vndb)
-        self.savedata_label = QLabel(self._savedata_summary())
-        self.savedata_label.setWordWrap(True)
-        savedata_row = QHBoxLayout()
-        savedata_row.addWidget(self.savedata_label, 1)
-        self.savedata_button = QPushButton(self.tr("Configure"))
-        self.savedata_button.clicked.connect(self._configure_savedata)
-        savedata_row.addWidget(self.savedata_button)
-        self.gdrive_checkbox = QCheckBox(
-            self.tr("Sync this game's savedata to Google Drive")
-        )
-        self.gdrive_checkbox.setChecked(bool(card.gdrive))
-        fields.addRow(self.tr("Name:"), self.name_edit)
-        fields.addRow(self.tr("Path:"), path_row)
-        fields.addRow(self.tr("Prefix:"), prefix_row)
-        fields.addRow(self.tr("VNDB / SGDB:"), self.metadata_edit)
-        fields.addRow(self.tr("Savedata:"), savedata_row)
-        fields.addRow("", self.gdrive_checkbox)
-        info.addWidget(fields_box)
+    # ----- categories and rows -----
 
-        label_row = QHBoxLayout()
-        label_row.addWidget(QLabel(self.tr("Label:")))
-        self.label_combo = QComboBox(self.detail_page)
-        self._refresh_label_combo(card.label)
-        self.label_combo.hide()
-        self.label_button = QPushButton()
-        self.label_button.setObjectName("gamepadChoiceButton")
-        self.label_button.clicked.connect(self._show_label_page)
-        self.label_combo.currentIndexChanged.connect(self._update_label_button)
-        self._update_label_button()
-        label_row.addWidget(self.label_button, 1)
-        self.add_label_button = QPushButton(self.tr("Add label"))
-        self.add_label_button.clicked.connect(self._add_label)
-        label_row.addWidget(self.add_label_button)
-        info.addLayout(label_row)
-        info.addStretch()
-        overview.addLayout(info, 1)
-        self.detail_layout.addWidget(overview_widget)
+    def _category_definitions(self):
+        """Categories shown on the left, with Wine Tools only for Wine and Proton games."""
+        categories = [
+            ("actions", self.tr("Play & Actions"), self._actions_rows),
+            ("general", self.tr("General"), self._general_rows),
+            ("environment", self.tr("Environment Variables"), self._environment_rows),
+            ("display", self.tr("Upscaling"), self._display_rows),
+            ("launch", self.tr("Advanced Settings"), self._launch_rows),
+            ("images", self.tr("Images"), self._images_rows),
+        ]
+        if self._prefix_type() in ("wine", "proton"):
+            categories.append(("wine", self.tr("Wine Tools"), self._wine_rows))
+        return categories
 
-        self.sections = QTabBar()
-        self.sections.setObjectName("gamepadDetailSections")
-        self.sections.setExpanding(False)
-        self.sections.setDrawBase(False)
-        self.sections.setFixedHeight(52)
-        for name in self.SECTION_NAMES:
-            self.sections.addTab(self.tr(name))
-        self.sections.currentChanged.connect(self._section_changed)
-        self.detail_layout.addWidget(self.sections)
+    def _actions_rows(self):
+        """Rows to play the game, open its logs and files, and manage the entry."""
+        is_wine = self._prefix_type() in ("wine", "proton")
+        rows = [
+            self._row("action", lambda: self.tr("■ Stop") if self._is_running() else self.tr("▶ Play"), None, lambda: self.actions.toggle_game(self.card)),
+            self._row("action", self.tr("Show logs"), None, lambda: self.actions.show_logs(self.card)),
+            self._row("action", self.tr("Browse files"), None, lambda: self.actions.browse_files(self.card)),
+        ]
+        if is_wine:
+            rows.append(self._row("action", self.tr("Open texthooker"), None, lambda: self.actions.open_texthooker(self.card)))
+        rows += self._tracking_rows()
+        rows += [
+            self.tr("Shortcuts"),
+            self._row("action", self.tr("Create desktop shortcut"), None, lambda: self.actions.desktop_shortcut(self.card)),
+            self._row("action", self.tr("Add to Steam"), None, lambda: self.actions.steam_shortcut(self.card)),
+            self.tr("Manage"),
+            self._row("action", self.tr("Export"), None, lambda: self.actions.export(self.card)),
+            self._row("action", self.tr("Duplicate"), None, lambda: self.actions.duplicate(self.card)),
+            self._row("action", self.tr("Delete"), None, lambda: self.actions.delete(self.card), danger=True),
+        ]
+        return rows
 
-        self.pages = CurrentPageStack()
-        self.pages.addWidget(self._build_environment_page())
-        self.pages.addWidget(self._build_upscaling_page())
-
-        prefix_type = self._prefix_type()
-        self.advanced_engine = AdvancedSettingsDialog(prefix_type, self.card, self)
-        self.advanced_engine.hide()
-        self.pages.addWidget(self._build_advanced_page())
-        self.pages.addWidget(self._build_images_page())
-        self.pages.addWidget(self._build_wine_page())
-        self.pages.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.detail_layout.addWidget(self.pages)
-
-        hints = QLabel(self.tr(
-            "B  Back     A  Activate     X  Play/stop     Y  Actions     "
-            "L2/R2  Change section     LB/RB  Change tab"
-        ))
-        hints.setObjectName("gamepadHints")
-        hints.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        root.addWidget(hints)
-
-        self.actions_page = self._build_actions_page()
-        self.view_stack.addWidget(self.actions_page)
-        self.prefix_page = self._build_prefix_page()
-        self.view_stack.addWidget(self.prefix_page)
-
-        self._load_cover()
-        self._load_layout_art()
-        self._update_play_button()
-        self._refresh_environment()
-        self._update_wine_visibility()
-        self._connect_autosave_controls()
-        self._initializing = False
-        self.detail_page.setFocusPolicy(Qt.StrongFocus)
-        self.detail_page.setFocus(Qt.OtherFocusReason)
-
-    def _scroll_page(self, content):
-        return content
-
-    def _build_actions_page(self):
-        page = QWidget()
-        page.setObjectName("gamepadActionsPage")
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(28, 20, 28, 18)
-        layout.setSpacing(18)
-
-        header = QHBoxLayout()
-        back = QPushButton(self.tr("← Back to details"))
-        back.setObjectName("gamepadBackButton")
-        back.clicked.connect(self._hide_actions_page)
-        self.actions_title = QLabel(
-            self.tr("Actions — {0}").format(self.card.name)
-        )
-        self.actions_title.setObjectName("gamepadDetailTitle")
-        self.actions_title.setWordWrap(True)
-        self.actions_title.setSizePolicy(
-            QSizePolicy.Ignored, QSizePolicy.Preferred
-        )
-        header.addWidget(back)
-        header.addWidget(self.actions_title, 1)
-        layout.addLayout(header)
-
-        self.action_grid = ResponsiveGridWidget(220, maximum_columns=1)
-        action_specs = (
-            (self.tr("▶ Play"), lambda: self.actions.toggle_game(self.card), "play"),
-            (self.tr("Show logs"), lambda: self.actions.show_logs(self.card), ""),
-            (self.tr("Browse files"), lambda: self.actions.browse_files(self.card), ""),
-            (self.tr("Open texthooker"), lambda: self.actions.open_texthooker(self.card), "wine"),
-            (self.tr("Desktop shortcut"), lambda: self.actions.desktop_shortcut(self.card), ""),
-            (self.tr("Steam shortcut"), lambda: self.actions.steam_shortcut(self.card), ""),
-            (self.tr("Export"), lambda: self.actions.export(self.card), ""),
-            (self.tr("Duplicate"), lambda: self.actions.duplicate(self.card), ""),
-            (self.tr("Delete"), lambda: self.actions.delete(self.card), "delete"),
-        )
-        self.actions_play_button = None
-        self.action_buttons = []
-        self.selected_action_index = 0
-        for text, callback, kind in action_specs:
-            button = QPushButton(text)
-            button.setFocusPolicy(Qt.StrongFocus)
-            button.setMinimumHeight(58)
-            button.setProperty("gamepadAction", True)
-            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-            button.clicked.connect(callback)
-            if kind == "play":
-                self.actions_play_button = button
-                button.setProperty("gamepadPlayAction", True)
-            elif kind == "wine":
-                self.wine_only_action_buttons.append(button)
-            elif kind == "delete":
-                button.setObjectName("gamepadDeleteButton")
-            self.action_buttons.append(button)
-            self.action_grid.add_widget(button)
-        self.actions_scroll = QScrollArea()
-        self.actions_scroll.setObjectName("gamepadActionsScroll")
-        self.actions_scroll.setWidgetResizable(True)
-        self.actions_scroll.setFrameShape(QScrollArea.NoFrame)
-        self.actions_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        actions_content = QWidget()
-        actions_layout = QVBoxLayout(actions_content)
-        actions_layout.setContentsMargins(0, 0, 0, 0)
-        actions_layout.addWidget(self.action_grid)
-        actions_layout.addStretch()
-        self.actions_scroll.setWidget(actions_content)
-        layout.addWidget(self.actions_scroll, 1)
-
-        hints = QLabel(self.tr(
-            "B  Back to details     A  Activate     X  Play/stop     "
-            "Y  Back to details     LB/RB  Change tab"
-        ))
-        hints.setObjectName("gamepadHints")
-        hints.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        layout.addWidget(hints)
-        self.actions_back_button = back
-        return page
-
-    def _build_prefix_page(self):
-        page = QWidget()
-        page.setObjectName("gamepadPrefixPage")
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(28, 20, 28, 18)
-        layout.setSpacing(18)
-
-        header = QHBoxLayout()
-        back = QPushButton(self.tr("← Back to details"))
-        back.setObjectName("gamepadBackButton")
-        back.clicked.connect(self._hide_prefix_page)
-        self.choice_title = QLabel(self.tr("Choose prefix"))
-        self.choice_title.setObjectName("gamepadDetailTitle")
-        header.addWidget(back)
-        header.addWidget(self.choice_title, 1)
-        layout.addLayout(header)
-
-        self.prefix_list = QListWidget()
-        self.prefix_list.setObjectName("gamepadPrefixList")
-        self.prefix_list.setSpacing(6)
-        self.prefix_list.itemActivated.connect(self._select_choice_item)
-        layout.addWidget(self.prefix_list, 1)
-
-        hints = QLabel(self.tr(
-            "B  Back to details     A  Choose     "
-            "X  Play/stop     LB/RB  Change tab"
-        ))
-        hints.setObjectName("gamepadHints")
-        hints.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        layout.addWidget(hints)
-        self.prefix_back_button = back
-        return page
-
-    def _show_choice_page(
-        self, title, options, current_value, apply_callback, return_widget
-    ):
-        self.choice_title.setText(title)
-        self.prefix_list.clear()
-        selected_row = 0
-        for row, (label, value) in enumerate(options):
-            item = QListWidgetItem(label)
-            item.setData(Qt.UserRole, value)
-            self.prefix_list.addItem(item)
-            if value == current_value:
-                selected_row = row
-        if self.prefix_list.count():
-            self.prefix_list.setCurrentRow(selected_row)
-        self._choice_apply = apply_callback
-        self._choice_return_widget = return_widget
-        self.view_stack.setCurrentWidget(self.prefix_page)
-        self.prefix_list.setFocus(Qt.OtherFocusReason)
-        self._mark_controller_focus(self.prefix_list)
-
-    def _show_prefix_page(self):
-        self._show_choice_page(
-            self.tr("Choose prefix"),
-            [(name, name) for name in self.prefixes],
-            self.prefix_combo.currentText(),
-            self._apply_prefix_choice,
-            self.prefix_button,
-        )
-
-    def _apply_prefix_choice(self, value):
-        self.prefix_combo.setCurrentText(value)
-
-    def _show_label_page(self):
-        self._show_choice_page(
-            self.tr("Choose label"),
-            [
-                (self.label_combo.itemText(index), self.label_combo.itemData(index))
-                for index in range(self.label_combo.count())
-            ],
-            self.label_combo.currentData(),
-            self._apply_label_choice,
-            self.label_button,
-        )
-
-    def _apply_label_choice(self, value):
-        index = self.label_combo.findData(value)
-        if index >= 0:
-            self.label_combo.setCurrentIndex(index)
-
-    def _show_upscaler_profile_page(self):
-        self._show_choice_page(
-            self.tr("Choose upscaler profile"),
-            [
-                (
-                    self.upscaler_profile.itemText(index),
-                    self.upscaler_profile.itemData(index),
-                )
-                for index in range(self.upscaler_profile.count())
-            ],
-            self.upscaler_profile.currentData(),
-            self._apply_upscaler_profile_choice,
-            self.upscaler_profile_button,
-        )
-
-    def _apply_upscaler_profile_choice(self, value):
-        index = self.upscaler_profile.findData(value)
-        if index >= 0:
-            self.upscaler_profile.setCurrentIndex(index)
-
-    def _update_label_button(self, *_args):
-        button = getattr(self, "label_button", None)
-        if button is not None:
-            button.setText(self.label_combo.currentText())
-
-    def _update_upscaler_profile_button(self, *_args):
-        button = getattr(self, "upscaler_profile_button", None)
-        if button is not None:
-            button.setText(self.upscaler_profile.currentText())
-
-    def _hide_prefix_page(self):
-        self.view_stack.setCurrentWidget(self.detail_page)
-        target = self._choice_return_widget or self.prefix_button
-        target.setFocus(Qt.OtherFocusReason)
-        self._mark_controller_focus(target)
-        self._choice_apply = None
-        self._choice_return_widget = None
-
-    def _select_choice_item(self, item=None):
-        item = item or self.prefix_list.currentItem()
-        if item is None:
-            return
-        callback = self._choice_apply
-        value = item.data(Qt.UserRole)
-        if callback is not None:
-            callback(value)
-        self._hide_prefix_page()
-
-    def _refresh_prefix_list(self):
-        """Compatibility helper for prefix creation while a chooser is open."""
-        if (
-            hasattr(self, "prefix_list")
-            and self.view_stack.currentWidget() is self.prefix_page
-        ):
-            self._show_prefix_page()
-
-    def _show_actions_page(self):
-        self._update_play_button()
-        self.view_stack.setCurrentWidget(self.actions_page)
-        QTimer.singleShot(0, self._finish_showing_actions)
-
-    def _finish_showing_actions(self):
-        self.action_grid.refresh()
-        self.actions_page.updateGeometry()
-        self.view_stack.updateGeometry()
-        self.selected_action_index = 0
-        self._focus_action_button()
-
-    def _visible_action_buttons(self):
+    def _general_rows(self):
+        """Rows for the name, executable, prefix, label, metadata and save data."""
         return [
-            button for button in self.action_buttons
-            if not button.property("responsiveExcluded")
+            self._row("text", self.tr("Name"), lambda: self.card.name, lambda: self._edit_text(self.tr("Name"), self.card.name, self._set_name)),
+            self._row("path", self.tr("Executable"), lambda: self.card.path,
+                      lambda: self._choose_path(self.tr("Executable"), self.card.path, self._set_card_attr("path"), self.tr("Select Game Executable"))),
+            self._row("choice", self.tr("Prefix"), lambda: self.card.prefix, self._choose_prefix),
+            self._row("action", self.tr("Create new prefix"), None, self._add_prefix, sub=True),
+            self._row("choice", self.tr("Label"), lambda: self.card.label or self.tr("No label"), self._choose_label),
+            self._row("action", self.tr("Create new label"), None, self._add_label, sub=True),
+            self._metadata_row(),
+            self.tr("Save data"),
+            self._row("action", self.tr("Save data locations"), self._savedata_summary, self._configure_savedata),
+            self._row("toggle", self.tr("Sync save data to Google Drive"), lambda: bool(self.card.gdrive), lambda: self._toggle_card_attr("gdrive")),
         ]
 
-    def _focus_action_button(self, delta=0):
-        buttons = self._visible_action_buttons()
-        if not buttons:
-            self.actions_back_button.setFocus(Qt.OtherFocusReason)
-            return
-        focus = QApplication.focusWidget()
-        if focus in buttons:
-            self.selected_action_index = buttons.index(focus)
-        self.selected_action_index = (
-            self.selected_action_index + delta
-        ) % len(buttons)
-        button = buttons[self.selected_action_index]
-        button.setFocus(Qt.OtherFocusReason)
-        self._mark_controller_focus(button)
-        self.actions_scroll.ensureWidgetVisible(button, 20, 20)
-
-    def _hide_actions_page(self):
-        self.view_stack.setCurrentWidget(self.detail_page)
-        self.sections.setFocus(Qt.OtherFocusReason)
-        self._mark_controller_focus(self.sections)
-
-    def _connect_autosave_controls(self):
-        controls = (
-            (QLineEdit, "textChanged"),
-            (QComboBox, "currentIndexChanged"),
-            (QCheckBox, "toggled"),
-            (QSpinBox, "valueChanged"),
-        )
-        for widget_type, signal_name in controls:
-            for widget in self.detail_page.findChildren(widget_type):
-                if widget.property("gamepadAutosaveConnected"):
-                    continue
-                getattr(widget, signal_name).connect(self._schedule_autosave)
-                widget.setProperty("gamepadAutosaveConnected", True)
-
-    def _schedule_autosave(self, *_args):
-        if not self._initializing:
-            self._autosave_timer.start()
-
-    def _flush_autosave(self):
-        if self._autosave_timer.isActive():
-            self._autosave_timer.stop()
-            self._perform_autosave()
-
-    def _leave_detail(self):
-        self._flush_autosave()
-        self.back_requested.emit()
-
-    def _build_environment_page(self):
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setAlignment(Qt.AlignTop)
-        self.environment_box = QGroupBox(self.tr("Environment Variables"))
-        self.environment_layout = QVBoxLayout(self.environment_box)
-        self.environment_grid = ResponsiveGridWidget(280, maximum_columns=4)
-        self.environment_layout.addWidget(self.environment_grid)
-        layout.addWidget(self.environment_box)
-        manage = QPushButton(self.tr("Manage Environment Variables"))
-        manage.clicked.connect(self._manage_environment)
-        layout.addWidget(manage)
-        layout.addStretch()
-        return self._scroll_page(content)
-
-    def _build_upscaling_page(self):
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setAlignment(Qt.AlignTop)
-        box = QGroupBox(self.tr("Gamescope and upscaling"))
-        form = QFormLayout(box)
-        self.gamescope_enabled = QCheckBox(self.tr("Enable Gamescope"))
-        self.gamescope_enabled.setChecked(self.card.gamescope.enabled == "true")
-        self.gamescope_params = QLineEdit(self.card.gamescope.parameters)
-        self.upscaler_enabled = QCheckBox(self.tr("Enable linux-rt-upscaler"))
-        self.upscaler_enabled.setChecked(self.card.rtUpscaler.enabled == "true")
-        self.upscaler_params = QLineEdit(self.card.rtUpscaler.parameters)
-        self.upscaler_params.setPlaceholderText("--profile 1080p --crop-top 19")
-        parsed_profile, parsed_crop = self._parse_common_upscaler_options(self.card.rtUpscaler.parameters)
-        # As with Prefix and Label, keep a hidden combo as the autosaved data
-        # model while exposing a controller-friendly full-page chooser.
-        self.upscaler_profile = QComboBox(self.detail_page)
-        self.upscaler_profile.addItem(self.tr("Automatic / none"), "")
-        for profile in self._load_upscaler_profiles(self.card.rtUpscaler.parameters):
-            self.upscaler_profile.addItem(profile, profile)
-
-        if parsed_profile and self.upscaler_profile.findData(parsed_profile) < 0:
-            self.upscaler_profile.addItem(parsed_profile, parsed_profile)
-
-        self.upscaler_profile.setCurrentIndex(max(0, self.upscaler_profile.findData(parsed_profile)))
-        self.upscaler_profile.hide()
-        self.upscaler_profile_button = QPushButton()
-        self.upscaler_profile_button.setObjectName("gamepadChoiceButton")
-        self.upscaler_profile_button.clicked.connect(self._show_upscaler_profile_page)
-        self._update_upscaler_profile_button()
-        self.upscaler_crop_top = QSpinBox()
-        self.upscaler_crop_top.setRange(0, 10000)
-        self.upscaler_crop_top.setSpecialValueText(self.tr("None"))
-        self.upscaler_crop_top.setSuffix(" px")
-        self.upscaler_crop_top.setValue(parsed_crop)
-        self.upscaler_profile.currentIndexChanged.connect(self._sync_common_upscaler_options)
-        self.upscaler_profile.currentIndexChanged.connect(self._update_upscaler_profile_button)
-        self.upscaler_crop_top.valueChanged.connect(self._sync_common_upscaler_options)
-
-        if not config.GAMESCOPE_INSTALLED:
-            self.gamescope_enabled.setEnabled(False)
-            self.gamescope_params.setEnabled(False)
-            
-        upscaler_available = self.settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False)
-        self.upscaler_enabled.setVisible(upscaler_available)
-        self.upscaler_profile_button.setVisible(upscaler_available)
-        self.upscaler_crop_top.setVisible(upscaler_available)
-        self.upscaler_params.setVisible(upscaler_available)
-        form.addRow(self.gamescope_enabled)
-        form.addRow(self.tr("Gamescope parameters:"), self.gamescope_params)
-        form.addRow(self.upscaler_enabled)
-        form.addRow(self.tr("Profile:"), self.upscaler_profile_button)
-        form.addRow(self.tr("Crop top:"), self.upscaler_crop_top)
-        form.addRow(self.tr("Upscaler parameters:"), self.upscaler_params)
-        layout.addWidget(box)
-        layout.addStretch()
-        return self._scroll_page(content)
-
-    @staticmethod
-    def _upscaler_tokens(parameters):
-        try:
-            return shlex.split(parameters)
-        except ValueError:
-            return parameters.split()
-
-    @classmethod
-    def _parse_common_upscaler_options(cls, parameters):
-        tokens = cls._upscaler_tokens(parameters)
-        profile = ""
-        crop_top = 0
-        index = 0
-        while index < len(tokens):
-            token = tokens[index]
-            if token in ("-p", "--profile") and index + 1 < len(tokens):
-                profile = tokens[index + 1]
-                index += 2
-                continue
-            if token.startswith("--profile="):
-                profile = token.partition("=")[2]
-            elif token == "--crop-top" and index + 1 < len(tokens):
-                try:
-                    crop_top = max(0, int(tokens[index + 1]))
-                except ValueError:
-                    crop_top = 0
-                index += 2
-                continue
-            elif token.startswith("--crop-top="):
-                try:
-                    crop_top = max(0, int(token.partition("=")[2]))
-                except ValueError:
-                    crop_top = 0
-            index += 1
-        return profile, crop_top
-
-    @classmethod
-    def _upscaler_config_path(cls, parameters):
-        tokens = cls._upscaler_tokens(parameters)
-        for index, token in enumerate(tokens):
-            if token in ("-c", "--config") and index + 1 < len(tokens):
-                return Path(tokens[index + 1]).expanduser()
-            if token.startswith("--config="):
-                return Path(token.partition("=")[2]).expanduser()
-        return Path.home() / ".config" / "linux-rt-upscaler" / "config.yaml"
-
-    @classmethod
-    def _load_upscaler_profiles(cls, parameters):
-        """Read first-level keys below ``profiles:`` without requiring PyYAML."""
-        config_path = cls._upscaler_config_path(parameters)
-        try:
-            lines = config_path.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            return []
-
-        in_profiles = False
-        profile_indent = None
-        profiles = []
-        for line in lines:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            indent = len(line) - len(line.lstrip())
-            if not in_profiles:
-                if re.match(r"^profiles\s*:\s*(?:#.*)?$", stripped):
-                    in_profiles = True
-                continue
-            if indent == 0:
-                break
-            match = re.match(r"^([^:#][^:]*)\s*:\s*(?:#.*)?$", stripped)
-            if not match:
-                continue
-            if profile_indent is None:
-                profile_indent = indent
-            if indent != profile_indent:
-                continue
-            name = match.group(1).strip().strip("'\"")
-            if name and name not in profiles:
-                profiles.append(name)
-        return profiles
-
-    def _compose_upscaler_parameters(self):
-        tokens = self._upscaler_tokens(self.upscaler_params.text())
-        filtered = []
-        index = 0
-        while index < len(tokens):
-            token = tokens[index]
-            if token in ("-p", "--profile", "--crop-top"):
-                index += 2 if index + 1 < len(tokens) else 1
-                continue
-            if token.startswith("--profile=") or token.startswith("--crop-top="):
-                index += 1
-                continue
-            filtered.append(token)
-            index += 1
-        profile = self.upscaler_profile.currentData() or ""
-        if profile:
-            filtered.extend(("--profile", profile))
-        crop_top = self.upscaler_crop_top.value()
-        if crop_top:
-            filtered.extend(("--crop-top", str(crop_top)))
-        return shlex.join(filtered)
-
-    def _sync_common_upscaler_options(self, _value=None):
-        self.upscaler_params.setText(self._compose_upscaler_parameters())
-
-    def _build_advanced_page(self):
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        box = QGroupBox(self.tr("Advanced launch options"))
-        form = QFormLayout(box)
-        engine = self.advanced_engine
-        form.addRow(engine.label_umu_store, engine.edit_umu_store)
-        form.addRow(engine.label_umu_id, engine.edit_umu_id)
-        form.addRow(self.tr("Pre-Launch Command:"), engine.edit_pre_args)
-        form.addRow(self.tr("Game Arguments:"), engine.edit_arguments)
-        pre_script_row = QHBoxLayout()
-        pre_script_row.addWidget(engine.edit_pre_script)
-        pre_script_row.addWidget(engine.btn_pre_script)
-        form.addRow(self.tr("Pre-Launch Script:"), pre_script_row)
-        form.addRow("", engine.chk_pre_script_wait)
-        exit_script_row = QHBoxLayout()
-        exit_script_row.addWidget(engine.edit_exit_script)
-        exit_script_row.addWidget(engine.btn_exit_script)
-        form.addRow(self.tr("Exit Script:"), exit_script_row)
-        registry_row = QHBoxLayout()
-        registry_row.addWidget(engine.edit_registry_path)
-        registry_row.addWidget(engine.btn_detect_registry)
-        registry_row.addWidget(engine.btn_copy_registry)
-        form.addRow(self.tr("Registry Path:"), registry_row)
-        layout.addWidget(box)
-        layout.addStretch()
-        return self._scroll_page(content)
-
-    def _build_images_page(self):
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setAlignment(Qt.AlignTop)
-        box = QGroupBox(self.tr("Cover and layout images"))
-        box_layout = QVBoxLayout(box)
-        note = QLabel(self.tr("Search VNDB or SteamGridDB to choose a vertical cover and a horizontal layout."))
-        note.setWordWrap(True)
-        box_layout.addWidget(note)
-        manage_button = QPushButton(self.tr("Manage Images"))
-        manage_button.clicked.connect(self._open_image_management)
-        box_layout.addWidget(manage_button)
-        layout.addWidget(box)
-        layout.addStretch()
-        return self._scroll_page(content)
-
-    def _open_image_management(self):
-        dialog = ImageManagementDialog(self.card, self)
-        if dialog.exec() and dialog.image_updates:
-            self._perform_autosave()
-
-    def _build_wine_page(self):
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setAlignment(Qt.AlignTop)
-        self.wine_box = QGroupBox(self.tr("Wine features"))
-        tools_layout = QVBoxLayout(self.wine_box)
-        tools = (
-            (self.tr("Open Regedit"), "regedit"),
-            (self.tr("Open Winecfg"), "winecfg"),
-            (self.tr("Open Winefile"), "winefile"),
-            (self.tr("Open Windows cmd"), "wineconsole"),
-        )
-        for index, (text, command) in enumerate(tools):
-            button = QPushButton(text)
-            button.clicked.connect(lambda _checked=False, cmd=command: self.actions.run_wine_utility(self.card, cmd))
-            tools_layout.addWidget(button)
-
-        bash = QPushButton(self.tr("Open Bash Terminal"))
-        bash.clicked.connect(lambda: self.actions.open_bash(self.card))
-        tools_layout.addWidget(bash)
-        self.wine_unavailable = QLabel(self.tr("Wine tools are unavailable for this emulator entry."))
-        self.wine_unavailable.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.wine_box)
-        layout.addWidget(self.wine_unavailable)
-        layout.addStretch()
-        return self._scroll_page(content)
-
-    def _load_cover(self):
-        path = SystemUtils.get_cover_path(self.card.cover_path, self.card.vndb)
-        pixmap = QPixmap(path) if path else QPixmap()
-        if pixmap.isNull():
-            self.cover.setText(self.tr("No cover"))
-            return
-        scaled = pixmap.scaled(self.cover.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-        x = max(0, (scaled.width() - self.cover.width()) // 2)
-        y = max(0, (scaled.height() - self.cover.height()) // 2)
-        self.cover.setPixmap(scaled.copy(x, y, self.cover.width(), self.cover.height()))
-
-    def _load_layout_art(self):
-        path = Path(self.card.layout_path).expanduser() if self.card.layout_path else None
-        pixmap = QPixmap(str(path)) if path and path.is_file() else QPixmap()
-        if pixmap.isNull():
-            self._layout_pixmap = QPixmap()
-            self.layout_art.set_source(QPixmap())
-            self.layout_art.hide()
-            return
-        self._layout_pixmap = pixmap
-        self.layout_art.set_source(pixmap)
-        self.layout_art.show()
-        QTimer.singleShot(0, self._update_layout_art_geometry)
-
-    def _update_layout_art_geometry(self):
-        if self._layout_pixmap.isNull() or self.layout_art.isHidden():
-            return
-        width = max(1, self.detail_scroll.viewport().width())
-        aspect_height = round(width * self._layout_pixmap.height() / self._layout_pixmap.width())
-        height = max(140, min(320, aspect_height))
-        self.layout_art.setFixedHeight(height)
-
-    def _prefix_type(self):
-        return self.prefixes.get(self.prefix_combo.currentText(), {}).get("type", "wine")
-
-    def _prefix_changed(self, _name):
-        prefix_button = getattr(self, "prefix_button", None)
-        if prefix_button:
-            prefix_button.setText(self.prefix_combo.currentText())
-        self._refresh_environment()
-        self._update_wine_visibility()
-        is_proton = self._prefix_type() == "proton"
-        for widget in (
-            self.advanced_engine.label_umu_store,
-            self.advanced_engine.label_umu_id,
-            self.advanced_engine.edit_umu_store,
-            self.advanced_engine.edit_umu_id,
-        ):
-            widget.setVisible(is_proton)
-
-    def _refresh_environment(self, active_vars=None):
-        active_vars = self.card.envvar if active_vars is None else active_vars
-        self.environment_grid.clear()
-        self.env_checkboxes.clear()
+    def _environment_rows(self):
+        """A toggle per environment variable that applies to this prefix type."""
+        rows = []
         definitions = self.settings.get(config.USER_CONF_ENV_VARIABLE_LIST, config.ENV_VARIABLES)
         prefix_type = self._prefix_type()
         for definition in definitions:
             required = definition.get("req")
             if required and required != prefix_type:
                 continue
-            checkbox = QCheckBox(definition.get("name") or definition["id"])
-            checkbox.setToolTip(
-                f"{definition['key']}={definition['value']}"
-            )
-            checkbox.setChecked(
-                active_vars.get(definition["key"]) == definition["value"]
-            )
-            checkbox.toggled.connect(self._schedule_autosave)
-            checkbox.setProperty("gamepadAutosaveConnected", True)
-            self.env_checkboxes[definition["id"]] = checkbox
-            self.environment_grid.add_widget(checkbox)
+            rows.append(self._row("toggle", definition.get("name") or definition["id"],
+                                  lambda d=definition: self.card.envvar.get(d["key"]) == d["value"],
+                                  lambda d=definition: self._toggle_env(d),
+                                  description=f"{definition['key']}={definition['value']}"))
+        rows.append(self._row("action", self.tr("Manage environment variables"), None, self._manage_environment))
+        return rows
 
-    def _manage_environment(self):
-        definitions = self.settings.get(config.USER_CONF_ENV_VARIABLE_LIST, config.ENV_VARIABLES)
-        current = self._collect_environment(definitions)
-        dialog = EnvVarManagerDialog(definitions, self)
-        if dialog.exec():
-            new_definitions = dialog.get_vars()
-            self.settings.set(config.USER_CONF_ENV_VARIABLE_LIST, new_definitions)
-            self.settings.set(config.USER_CONF_GLOBAL_VARIABLES, dialog.get_global_states())
-            new_keys = [definition["key"] for definition in new_definitions]
-            GameManager.cleanup_env_vars(new_keys)
-            self.card.envvar = {
-                key: value for key, value in current.items() if key in new_keys
-            }
-            self._refresh_environment(self.card.envvar)
-            self._schedule_autosave()
+    def _display_rows(self):
+        """Gamescope and linux-rt-upscaler rows."""
+        gamescope_available = config.GAMESCOPE_INSTALLED
+        rows = [
+            self.tr("Gamescope"),
+            self._row("toggle", self.tr("Gamescope"), lambda: self.card.gamescope.enabled == "true", self._toggle_gamescope, enabled=gamescope_available,
+                      description="" if gamescope_available else self.tr("Gamescope is not installed.")),
+            self._row("text", self.tr("Gamescope parameters"), lambda: self.card.gamescope.parameters,
+                      lambda: self._edit_text(self.tr("Gamescope parameters"), self.card.gamescope.parameters, self._set_gamescope_parameters),
+                      enabled=gamescope_available),
+        ]
+        # linux-rt-upscaler, only where supported
+        if self.advanced_engine.platform.supports(Feature.RT_UPSCALER):
+            upscaler_available = config.RT_UPSCALING_INSTALLED
+            rows += [
+                self.tr("linux-rt-upscaler"),
+                self._row("toggle", self.tr("linux-rt-upscaler"), lambda: self.card.rtUpscaler.enabled == "true", self._toggle_upscaler, enabled=upscaler_available,
+                          description="" if upscaler_available else self.tr("linux-rt-upscaler is not installed.")),
+                self._row("choice", self.tr("Profile"), lambda: self.upscaler_profile or self.tr("Automatic / none"), self._choose_upscaler_profile,
+                          enabled=upscaler_available),
+                self._row("text", self.tr("Crop top"), lambda: self.tr("{0} px").format(self.upscaler_crop_top) if self.upscaler_crop_top else self.tr("None"),
+                          lambda: self._edit_text(self.tr("Crop top (px)"), str(self.upscaler_crop_top or ""), self._set_crop_top, numeric=True),
+                          enabled=upscaler_available, description=self.tr("Pixels to cut from the top of the game window, e.g. a title bar.")),
+                self._row("text", self.tr("Extra parameters"), lambda: self.upscaler_extra,
+                          lambda: self._edit_text(self.tr("Upscaler parameters"), self.upscaler_extra, self._set_upscaler_extra), enabled=upscaler_available),
+            ]
+        return rows
 
-    def _collect_environment(self, definitions=None):
-        definitions = definitions or self.settings.get(config.USER_CONF_ENV_VARIABLE_LIST, config.ENV_VARIABLES)
-        result = {}
-        for definition in definitions:
-            checkbox = self.env_checkboxes.get(definition["id"])
-            if checkbox and checkbox.isChecked():
-                result[definition["key"]] = definition["value"]
-        return result
+    def _launch_rows(self):
+        """Advanced launch rows backed by the hidden advanced settings dialog."""
+        engine = self.advanced_engine
+        prefix_type = self._prefix_type()
+        is_wine = prefix_type in ("wine", "proton")
+        rows = []
+        # UMU settings only apply to Proton
+        if prefix_type == "proton":
+            rows += [self._engine_text_row(self.tr("UMU store"), engine.edit_umu_store), self._engine_text_row(self.tr("UMU ID"), engine.edit_umu_id)]
+        rows += [
+            self._engine_text_row(self.tr("Pre-launch command"), engine.edit_pre_args),
+            self._engine_text_row(self.tr("Game arguments"), engine.edit_arguments),
+            self.tr("Scripts"),
+            self._engine_path_row(self.tr("Pre-launch script"), engine.edit_pre_script),
+            self._row("toggle", self.tr("Wait for the game before running the script"), engine.chk_pre_script_wait.isChecked,
+                      lambda: self._toggle_engine_checkbox(engine.chk_pre_script_wait)),
+            self._engine_path_row(self.tr("Exit script"), engine.edit_exit_script),
+        ]
+        # Time tracking autostart
+        if engine.timetracking_enabled:
+            rows += [self.tr("Time tracking"), self._row("choice", self.tr("Start tracking automatically"), self._autostart_text, self._choose_autostart)]
+        # Network isolation for Wine games
+        if is_wine and engine.platform.supports(Feature.NETWORK_ISOLATION):
+            available = engine.chk_disable_network.isEnabled()
+            rows += [self.tr("Network"),
+                     self._row("toggle", self.tr("Disable network"), engine.chk_disable_network.isChecked,
+                               lambda: self._toggle_engine_checkbox(engine.chk_disable_network), enabled=available,
+                               description=engine.lbl_disable_network_help.text())]
+        # PC-98 compatibility options
+        if engine.pc98_combos:
+            rows.append(self.tr("PC-98 compatibility"))
+            for field_name, combo in engine.pc98_combos.items():
+                rows.append(self._row("choice", self._pc98_label(field_name), combo.currentText, lambda c=combo, f=field_name: self._choose_combo(self._pc98_label(f), c, self._changed)))
+        return rows
 
-    def _update_wine_visibility(self):
-        available = self._prefix_type() in ("wine", "proton")
-        self.wine_box.setVisible(available)
-        self.wine_unavailable.setVisible(not available)
-        for button in self.wine_only_action_buttons:
-            button.setProperty("responsiveExcluded", not available)
-            button.setVisible(available)
-        action_grid = getattr(self, "action_grid", None)
-        if action_grid:
-            action_grid.refresh()
+    def _images_rows(self):
+        """Image previews plus rows to change the cover and layout."""
+        has_cover = bool(SystemUtils.get_cover_path(self.card.cover_path, self.card.vndb))
+        has_layout = bool(self.card.layout_path and Path(self.card.layout_path).expanduser().is_file())
+        return [
+            self._images_preview(),
+            self._row("choice", self.tr("Vertical cover"), lambda: self.tr("Change") if has_cover else self.tr("Not set"),
+                      lambda: self._choose_image_source(GamepadImagePicker.ROLE_VERTICAL)),
+            self._row("choice", self.tr("Horizontal layout"), lambda: self.tr("Change") if has_layout else self.tr("Not set"),
+                      lambda: self._choose_image_source(GamepadImagePicker.ROLE_HORIZONTAL),
+                      description=self.tr("Wide artwork shown behind the library and on this page.")),
+        ]
 
-    def _refresh_label_combo(self, selected=""):
-        self.label_combo.clear()
-        self.label_combo.addItem(self.tr("No label"), "")
-        for label in self.settings.get(config.USER_CONF_SAVED_LABELS, []):
-            self.label_combo.addItem(label, label)
-        index = self.label_combo.findData(selected)
-        self.label_combo.setCurrentIndex(max(0, index))
-        self._update_label_button()
+    def _images_preview(self):
+        """Widget showing the current cover and layout side by side."""
+        preview = QWidget()
+        layout = QHBoxLayout(preview)
+        layout.setContentsMargins(px(20), px(12), px(20), px(16))
+        layout.setSpacing(px(24))
+        for caption, path, width in ((self.tr("Vertical cover"), SystemUtils.get_cover_path(self.card.cover_path, self.card.vndb), 120),
+                                     (self.tr("Horizontal layout"), self.card.layout_path, 380)):
+            column = QVBoxLayout()
+            column.setSpacing(px(6))
+            title = QLabel(caption)
+            title.setObjectName("gamepadRowHelp")
+            image = QLabel(self.tr("None"))
+            image.setObjectName("gamepadImagePreview")
+            image.setAlignment(Qt.AlignCenter)
+            image.setFixedSize(width, px(180))
+            pixmap = QPixmap(str(Path(path).expanduser())) if path else QPixmap()
+            if not pixmap.isNull():
+                image.setPixmap(pixmap.scaled(image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            column.addWidget(title)
+            column.addWidget(image)
+            layout.addLayout(column)
+        layout.addStretch()
+        return preview
+
+    def _choose_image_source(self, role):
+        """Offer VNDB, SteamGridDB or removal for the cover or layout."""
+        is_cover = role == GamepadImagePicker.ROLE_VERTICAL
+        title = self.tr("Vertical cover") if is_cover else self.tr("Horizontal layout")
+        options = [(self.tr("Search VNDB"), "vndb"), (self.tr("Search SteamGridDB"), "sgdb")]
+        if (self.card.cover_path if is_cover else self.card.layout_path):
+            options.append((self.tr("Remove"), "remove"))
+
+        def chosen(value):
+            if value == "remove":
+                self._apply_images({"cover_path": "", "cover_source_url": ""} if is_cover else {"layout_path": "", "layout_source_url": ""})
+                return
+            self.view_stack.setCurrentWidget(self.image_picker)
+            self.image_picker.start(role, value, self.card.name)
+            self.hints_changed.emit()
+        self._show_choice(title, options, "vndb", chosen)
+
+    def _apply_images(self, updates):
+        """Store the picked images and save right away."""
+        for field, value in updates.items():
+            setattr(self.card, field, value)
+        self._close_overlay()
+        self._category_changed(self.category_list.currentRow())
+        self._set_pane("rows")
+        self._changed()
+        self._flush_autosave()
+
+    def _edit_image_search(self, term):
+        """Open the text page to change the image search term."""
+        self._edit_text(self.tr("Search"), term, lambda value: value and self.image_picker.search(value), return_page=self.image_picker)
+
+    def _wine_rows(self):
+        """Wine utility rows plus the registry tools when supported."""
+        engine = self.advanced_engine
+        rows = [
+            self._row("action", self.tr("Registry editor"), None, lambda: self.actions.run_wine_utility(self.card, "regedit")),
+            self._row("action", self.tr("Wine configuration"), None, lambda: self.actions.run_wine_utility(self.card, "winecfg")),
+            self._row("action", self.tr("File manager"), None, lambda: self.actions.run_wine_utility(self.card, "winefile")),
+            self._row("action", self.tr("Windows command prompt"), None, lambda: self.actions.run_wine_utility(self.card, "wineconsole")),
+            self._row("action", self.tr("Bash terminal"), None, lambda: self.actions.open_bash(self.card)),
+        ]
+        # Registry tools
+        if engine.platform.supports(Feature.REGISTRY_MANAGEMENT):
+            rows += [
+                self.tr("Registry"),
+                self._engine_text_row(self.tr("Registry path"), engine.edit_registry_path),
+                self._row("action", self.tr("Auto-detect registry path"), None, self._detect_registry),
+                self._row("action", self.tr("Copy registry data to another prefix"), None, self._copy_registry),
+            ]
+        return rows
+
+    # ----- time tracking -----
+
+    def _tracking_enabled(self):
+        """Whether time tracking is enabled in the settings."""
+        return self.settings.get(config.USER_CONF_TIMETRACKER, {}).get("timetracking", False)
+
+    def _tracking_rows(self):
+        """Live session numbers, only while the game runs with time tracking on, like the desktop sidebar's Time Tracking box."""
+        if not (self._is_running() and self._tracking_enabled()):
+            return []
+        stat = lambda key: lambda: self.tracking_stats.get(key, "00:00:00")
+        return [
+            self.tr("Time tracking"),
+            self._row("info", self.tr("Session length"), stat("session_length")),
+            self._row("info", self.tr("Session playtime"), stat("session_playtime")),
+            self._row("info", self.tr("Total playtime"), stat("total_playtime")),
+            self._row("action", self.tr("Choose the tracking window"), None, self._choose_tracking_window,
+                      description=self.tr("Use it when the game's window isn't picked up on its own.")),
+        ]
+
+    def _tracking_updated(self, name, stats):
+        """Store the live tracking numbers for this game and refresh the rows."""
+        if name == self.card.name:
+            self.tracking_stats = stats
+            self._refresh_rows()
+
+    def _choose_tracking_window(self):
+        """Controller version of the desktop's Manual Tracking Selection: the open windows, plus stopping the current tracking."""
+        name = self.card.name
+        manager = self.actions.process_manager
+        tracker = manager.get_tracker(name)
+        if not tracker or not tracker.tracker:
+            logger.warning(f"No active tracker found for {name}. Creating one.")
+            tracker = manager.start_timetracker(name, self.card, self.settings.get(config.USER_CONF_TIMETRACKER, {}))
+        windows = [(title, wid) for title, wid in TimetrackerSystemUtils.get_window_list(tracker.tracker.desktop_utils) if title]
+        # Stop goes last so a quick A press doesn't stop tracking.
+        options = [(title, (title, wid)) for title, wid in windows] + [(self.tr("Stop current tracking"), None)]
+
+        def chosen(value):
+            if value is None:
+                manager.stop_tracking(name)
+                self.tracking_stats = {}
+                self._refresh_rows()
+            else:
+                manager.start_manual_tracking(name, value[1], value[0])
+        self._show_choice(self.tr("Tracking window"), options, "", chosen)
+
+    def _rebuild_actions_keeping_row(self):
+        """Rebuild Play & Actions when rows come or go (time tracking), keeping the selected row."""
+        if not self.categories or self.categories[self.category_list.currentRow()][0] != "actions":
+            return
+        label = self.rows[self.row_index].label.text() if self.rows else ""
+        self._rebuild_current_category()
+        labels = [row.label.text() for row in self.rows]
+        self.row_index = labels.index(label) if label in labels else 0
+        self._update_selection()
+
+    def _engine_text_row(self, label, line_edit):
+        """Text row that edits a line edit of the advanced settings dialog."""
+        return self._row("text", label, line_edit.text, lambda: self._edit_text(label, line_edit.text(), lambda value: self._set_engine_text(line_edit, value)))
+
+    def _engine_path_row(self, label, line_edit):
+        """Path row that edits a script line edit of the advanced settings dialog."""
+        return self._row("path", label, line_edit.text,
+                         lambda: self._choose_path(label, line_edit.text(), lambda value: self._set_engine_text(line_edit, value), self.tr("Select Script File")))
+
+    def _pc98_label(self, field_name):
+        """Readable label for a PC-98 compatibility field."""
+        labels = {
+            "model": self.tr("Machine model"),
+            "base_clock": self.tr("CPU base clock"),
+            "cpu_multiplier": self.tr("CPU clock multiplier"),
+            "ram_size": self.tr("RAM size (MB)"),
+            "sound_board": self.tr("Sound board"),
+            "gdc": self.tr("GDC"),
+        }
+        return labels.get(field_name, field_name)
+
+    # ----- panel hooks -----
+
+    def _leave_panel(self):
+        """Leave the detail page when B is pressed on the categories."""
+        self._leave_detail()
+
+    def _handle_special_action(self, widget, action):
+        """Forward actions to the prefix creator or image picker, and X to play."""
+        if self.prefix_creator and widget is self.prefix_creator:
+            self.prefix_creator.handle_gamepad_action(action)
+            return True
+        if action == "primary_action" and widget is not self.text_page:
+            self.actions.toggle_game(self.card)
+            return True
+        if widget is self.image_picker:
+            self.image_picker.handle_gamepad_action(action)
+            return True
+        return False
+
+    def _rows_hints(self):
+        """Controller hints while the rows pane is active."""
+        return hint(GAME_DETAIL_ROWS)
+
+    def _categories_hints(self):
+        """Controller hints while the category list is active."""
+        return hint(GAME_DETAIL_CATEGORIES)
+
+    def focus_controller(self):
+        """Give focus to the image picker, the prefix creator or the panel."""
+        if self.view_stack.currentWidget() is self.image_picker:
+            self.image_picker.stack.currentWidget().setFocus(Qt.OtherFocusReason)
+        elif self.prefix_creator and self.view_stack.currentWidget() is self.prefix_creator:
+            self.prefix_creator.focus_controller()
+        else:
+            super().focus_controller()
+
+    def gamepad_hints(self):
+        """Hints for the image picker, prefix creator, a running search or the panel."""
+        if self.view_stack.currentWidget() is self.image_picker:
+            return self.image_picker.gamepad_hints()
+        if self.prefix_creator and self.view_stack.currentWidget() is self.prefix_creator:
+            return self.prefix_creator.gamepad_hints()
+        return self._search_hints() or super().gamepad_hints()
+
+    # ----- value setters -----
+
+    def _changed(self):
+        """Refresh the page and schedule an autosave."""
+        self._refresh_rows()
+        self._update_header()
+        self._autosave_timer.start()
+
+    def _set_card_attr(self, attribute):
+        """Return a setter that stores a value on the card and schedules an autosave."""
+        def apply(value):
+            setattr(self.card, attribute, value)
+            self._changed()
+        return apply
+
+    def _metadata_chosen(self, _title, metadata_id):
+        """Store a new metadata ID and download its cover."""
+        metadata_id = metadata_id.strip()
+        if metadata_id == self.card.vndb:
+            return
+        self._set_card_attr("vndb")(metadata_id)
+        self._fetch_metadata()
+
+    def _fetch_metadata(self):
+        """Download the cover (and the original title from VNDB) for a new ID, like the desktop sidebar does."""
+        metadata_id = self.card.vndb.lower()
+        name = self.card.name
+        # SteamGridDB: download the cover
+        if metadata_id.startswith("sgdb"):
+            from steamgrid_manager import SteamGridDbCoverWorker, SteamGridDbManager
+            numeric_id = metadata_id[4:].lstrip(":")
+            api_key = SteamGridDbManager._get_api_key()
+            if not numeric_id.isdigit():
+                logger.warning(f"Invalid SteamGridDB ID: {self.card.vndb}")
+                return
+            if not api_key:
+                message = self.tr("No SteamGridDB API key is set, so the cover was not downloaded. Add your key in Settings → General.")
+                self._show_choice(message, [(self.tr("OK"), None)], None, lambda _value: None)
+                return
+            worker = SteamGridDbCoverWorker(name, int(numeric_id), api_key)
+
+            def cover_ready(game_name, cover_path, source_url):
+                if not cover_path:
+                    logger.warning(f"No SteamGridDB cover was downloaded for {game_name}.")
+                self._metadata_ready(worker, game_name, {"cover_path": cover_path, "cover_source_url": source_url} if cover_path else {})
+            worker.cover_ready.connect(cover_ready)
+        # VNDB: download the cover and original title
+        elif metadata_id:
+            from vndb_manager import VndbManager, VndbWorker
+            worker = VndbWorker(name, self.card.vndb, self.card.cover_path)
+
+            def vndb_ready(game_name, results):
+                values = {}
+                if results:
+                    cover_path = SystemUtils.get_cover_path(cover_path=results[0].get("target_path"), vndb_id=results[0].get("id"))
+                    values = {"ogtitle": VndbManager.get_original_title(results[0]), "cover_path": cover_path}
+                self._metadata_ready(worker, game_name, values)
+            worker.finished.connect(vndb_ready)
+        else:
+            return
+        running_workers.add(worker)
+        worker.start()
+
+    def _metadata_ready(self, worker, game_name, values):
+        """Apply downloaded metadata to the open page, or straight to the saved game if it was closed."""
+        worker.wait()
+        running_workers.discard(worker)
+        if not values:
+            return
+        if shiboken6.isValid(self) and self.card.name == game_name:
+            # Through the open page, so its pending autosave does not write the old cover back.
+            for attribute, value in values.items():
+                setattr(self.card, attribute, value)
+            self._changed()
+            return
+        card = GameManager.get_game(game_name)
+        if card:
+            for attribute, value in values.items():
+                setattr(card, attribute, value)
+            GameManager.update_game(game_name, card.to_dict())
+
+    def _toggle_card_attr(self, attribute):
+        """Flip a boolean card attribute."""
+        setattr(self.card, attribute, not getattr(self.card, attribute))
+        self._changed()
+
+    def _set_name(self, value):
+        """Rename the game when the new name is not empty."""
+        if value:
+            self.card.name = value
+            self._changed()
+
+    def _set_engine_text(self, line_edit, value):
+        """Set a line edit of the advanced settings dialog."""
+        line_edit.setText(value)
+        self._changed()
+
+    def _toggle_engine_checkbox(self, checkbox):
+        """Flip a checkbox of the advanced settings dialog."""
+        checkbox.setChecked(not checkbox.isChecked())
+        self._changed()
+
+    def _toggle_env(self, definition):
+        """Add or remove an environment variable from the game."""
+        envvar = dict(self.card.envvar)
+        if envvar.get(definition["key"]) == definition["value"]:
+            envvar.pop(definition["key"], None)
+        else:
+            envvar[definition["key"]] = definition["value"]
+        self.card.envvar = envvar
+        self._changed()
+
+    def _toggle_gamescope(self):
+        """Turn Gamescope on or off for the game."""
+        self.card.gamescope.enabled = "false" if self.card.gamescope.enabled == "true" else "true"
+        self._changed()
+
+    def _set_gamescope_parameters(self, value):
+        """Store the Gamescope parameters."""
+        self.card.gamescope.parameters = value
+        self._changed()
+
+    def _toggle_upscaler(self):
+        """Turn linux-rt-upscaler on or off for the game."""
+        self.card.rtUpscaler.enabled = "false" if self.card.rtUpscaler.enabled == "true" else "true"
+        self._changed()
+
+    def _choose_upscaler_profile(self):
+        """Offer the profiles found in the upscaler config."""
+        options = [(self.tr("Automatic / none"), "")]
+        profiles = upscaler_options.load_profiles(self.card.rtUpscaler.parameters)
+        if self.upscaler_profile and self.upscaler_profile not in profiles:
+            profiles.append(self.upscaler_profile)
+        options += [(profile, profile) for profile in profiles]
+
+        def chosen(value):
+            self.upscaler_profile = value
+            self._sync_upscaler_parameters()
+        self._show_choice(self.tr("Upscaler profile"), options, self.upscaler_profile, chosen)
+
+    def _set_crop_top(self, value):
+        """Store the crop top value in pixels."""
+        self.upscaler_crop_top = int(value) if value else 0
+        self._sync_upscaler_parameters()
+
+    def _set_upscaler_extra(self, value):
+        """Store the extra upscaler parameters without the common options."""
+        self.upscaler_extra = upscaler_options.strip_common(value)
+        self._sync_upscaler_parameters()
+
+    def _sync_upscaler_parameters(self):
+        """Rebuild the upscaler parameter string from its parts."""
+        self.card.rtUpscaler.parameters = upscaler_options.build(self.upscaler_extra, self.upscaler_profile, self.upscaler_crop_top)
+        self._changed()
+
+    def _autostart_text(self):
+        """Text for the time tracking autostart setting."""
+        engine = self.advanced_engine
+        if engine.chk_use_global_timetracker_autostart.isChecked():
+            return self.tr("Use global setting")
+        return self.tr("Always") if engine.chk_timetracker_autostart.isChecked() else self.tr("Never")
+
+    def _choose_autostart(self):
+        """Choose between the global, always or never autostart setting."""
+        engine = self.advanced_engine
+        current = "global" if engine.chk_use_global_timetracker_autostart.isChecked() else ("always" if engine.chk_timetracker_autostart.isChecked() else "never")
+
+        def chosen(value):
+            engine.chk_use_global_timetracker_autostart.setChecked(value == "global")
+            engine.chk_timetracker_autostart.setChecked(value == "always")
+            self._changed()
+        options = [(self.tr("Use global setting"), "global"), (self.tr("Always"), "always"), (self.tr("Never"), "never")]
+        self._show_choice(self.tr("Start tracking automatically"), options, current, chosen)
+
+    def _choose_prefix(self):
+        """Pick another prefix and rebuild the rows that depend on its type."""
+        def chosen(value):
+            if value == self.card.prefix:
+                return
+            self.advanced_engine.accept()
+            self.card.prefix = value
+            self.advanced_engine = self._create_engine()
+            self._rebuild_categories()
+            self._changed()
+        self._show_choice(self.tr("Prefix"), [(name, name) for name in self.prefixes], self.card.prefix, chosen)
+
+    def _choose_label(self):
+        """Pick one of the saved labels."""
+        labels = self.settings.get(config.USER_CONF_SAVED_LABELS, [])
+        options = [(self.tr("No label"), "")] + [(label, label) for label in labels]
+        self._show_choice(self.tr("Label"), options, self.card.label, self._set_card_attr("label"))
 
     def _add_label(self):
-        dialog = AddLabelDialog(self)
-        if dialog.exec() != dialog.Accepted:
-            return
-        label = dialog.get_label_name().strip()
+        """Ask for the name of a new label."""
+        self._edit_text(self.tr("New label"), "", self._create_label)
+
+    def _create_label(self, label):
+        """Save a new label and assign it to the game."""
+        label = label.strip()
         if not label:
             return
         labels = self.settings.get(config.USER_CONF_SAVED_LABELS, [])
         if label not in labels:
             labels.append(label)
             self.settings.set(config.USER_CONF_SAVED_LABELS, labels)
-        self._refresh_label_combo(label)
-
-    def _browse_executable(self):
-        path, _ = QFileDialog.getOpenFileName(self, self.tr("Select Game Executable"), self.path_edit.text())
-        if path:
-            self.path_edit.setText(path)
+        self.card.label = label
+        self._changed()
 
     def _add_prefix(self):
-        created = PrefixTab.create_new_prefix_flow(self)
-        if not created:
-            return
+        """Open the controller create-prefix form over this screen; B or its back button returns here."""
+        from ui.gamepad.prefixes import GamepadPrefixes
+        subtitle = self.tr("For {0}  ·  It is selected for this game once created").format(self.card.name)
+        self.prefix_creator = GamepadPrefixes(create_only=True, subtitle=subtitle)
+        self.prefix_creator.created.connect(self._prefix_created)
+        self.prefix_creator.cancelled.connect(self._close_prefix_creator)
+        self.prefix_creator.chrome_changed.connect(self.hints_changed)
+        self.view_stack.addWidget(self.prefix_creator)
+        self.view_stack.setCurrentWidget(self.prefix_creator)
+        self.prefix_creator.focus_controller()
+        self.hints_changed.emit()
+
+    def _close_prefix_creator(self):
+        """Remove the prefix creation page and return to the rows."""
+        creator = self.prefix_creator
+        self.prefix_creator = None
+        self.view_stack.setCurrentWidget(self.detail_page)
+        self.view_stack.removeWidget(creator)
+        creator.deleteLater()
+        self.detail_page.setFocus(Qt.OtherFocusReason)
+        self.hints_changed.emit()
+
+    def _prefix_created(self, created):
+        """Assign the newly created prefix and rebuild the rows."""
+        self._close_prefix_creator()
         self.prefixes = PrefixManager.get_all_prefixes()
-        self.prefix_combo.blockSignals(True)
-        self.prefix_combo.clear()
-        self.prefix_combo.addItems(self.prefixes.keys())
-        self.prefix_combo.setCurrentText(created)
-        self.prefix_combo.blockSignals(False)
-        self.prefix_button.setText(created)
-        self._refresh_prefix_list()
-        self._prefix_changed(created)
-        self._schedule_autosave()
+        self.advanced_engine.accept()
+        self.card.prefix = created
+        self.advanced_engine = self._create_engine()
+        self._rebuild_categories()
+        self._changed()
+
+    def _manage_environment(self):
+        """Open the environment variable manager as a subpage."""
+        page = GamepadEnvVars(show_global=False, subtitle=self.tr("For {0}  ·  Changes are saved right away").format(self.card.name))
+        page.changed.connect(lambda: self._env_definitions_changed(page))
+        page.closed.connect(lambda: self._close_subpage(self.tr("Manage environment variables")))
+        self._open_subpage(page)
+
+    def _env_definitions_changed(self, page):
+        """Drop this game's values for keys that are no longer defined, like GameManager.cleanup_env_vars did on disk."""
+        keys = page.defined_keys()
+        if any(key not in keys for key in self.card.envvar):
+            self.card.envvar = {key: value for key, value in self.card.envvar.items() if key in keys}
+            self._changed()
 
     def _configure_savedata(self):
-        data = self.card.to_dict()
-        data["path"] = self.path_edit.text()
-        dialog = SavedataConfigDialog(data, self)
-        if dialog.exec() != dialog.Accepted:
-            return
-        self.card.savedata = SavedataConfig.from_dict(dialog.result_config())
+        """Open the save data locations page as a subpage."""
+        page = GamepadSavedataConfig(self.card.name, self.card.to_dict())
+        page.saved.connect(self._savedata_saved)
+        page.closed.connect(lambda: self._close_subpage(self.tr("Save data locations")))
+        self._open_subpage(page)
+
+    def _savedata_saved(self, savedata_config):
+        """Store the new save data locations."""
+        self.card.savedata = SavedataConfig.from_dict(savedata_config)
         self.card.savedata_path = self.card.savedata.primary_path()
-        self.savedata_label.setText(self._savedata_summary())
-        self._schedule_autosave()
+        self._changed()
+
+    def _savedata_synced(self, name, result):
+        """A sync with no locations set recovers them from the Drive hint and saves them; show them here and keep autosave from writing the old ones back."""
+        restored = result.get("restored_savedata_config")
+        if name != self.card.name or not restored:
+            return
+        self.card.savedata = SavedataConfig.from_dict(restored)
+        self.card.savedata_path = self.card.savedata.primary_path()
+        self._refresh_rows()
 
     def _savedata_summary(self):
-        savedata = self.card.savedata
-        if savedata.mode == "files":
-            return self.tr("{} file groups").format(len(savedata.file_groups))
-        excluded = sum(len(folder.excluded) for folder in savedata.folders)
-        return self.tr("{} folders ({} excluded)").format(
-            len(savedata.folders), excluded
-        )
+        """Short text describing the save data locations."""
+        return savedata_summary(self.card.to_dict()) or self.tr("Not set")
+
+    def _detect_registry(self):
+        """Auto-detect the registry path in the advanced settings dialog."""
+        self.advanced_engine._auto_detect_registry_path()
+        self._changed()
+
+    def _copy_registry(self):
+        """Pick a target prefix to copy the registry data to."""
+        engine = self.advanced_engine
+        if not engine.edit_registry_path.text().strip():
+            message_box.warning(self, self.tr("Registry Path Required"), self.tr("Enter or auto-detect a registry path first."))
+            return
+        targets = engine.registry_copy_targets()
+        if not targets:
+            message_box.information(self, self.tr("No Target Prefix"), self.tr("There are no other Wine or Proton prefixes available."))
+            return
+        self._show_choice(self.tr("Copy registry data to"), [(name, name) for name in targets], None, self._run_registry_copy)
+
+    def _run_registry_copy(self, target_prefix):
+        """Copy the registry data and report any failure."""
+        try:
+            self.advanced_engine.copy_registry_to(target_prefix, self)
+        except Exception as error:
+            logger.exception("Registry copy failed")
+            message_box.critical(self, self.tr("Registry Copy Failed"), str(error))
+
+    # ----- saving and header -----
+
+    def _flush_autosave(self):
+        """Save now if an autosave is pending."""
+        if self._autosave_timer.isActive():
+            self._autosave_timer.stop()
+            self._perform_autosave()
 
     def _perform_autosave(self):
-        if self._initializing:
-            return
-        name = self.name_edit.text().strip()
-        if not name:
-            return
-        self.card.name = name
-        self.card.path = self.path_edit.text().strip()
-        self.card.prefix = self.prefix_combo.currentText()
-        self.card.vndb = self.metadata_edit.text().strip()
-        self.card.gdrive = self.gdrive_checkbox.isChecked()
-        self.card.label = self.label_combo.currentData() or ""
-        self.card.envvar = self._collect_environment()
-        self.card.gamescope.enabled = "true" if self.gamescope_enabled.isChecked() else "false"
-        self.card.gamescope.parameters = self.gamescope_params.text()
-        self.card.rtUpscaler.enabled = "true" if self.upscaler_enabled.isChecked() else "false"
-        self.card.rtUpscaler.parameters = self._compose_upscaler_parameters()
+        """Write the advanced settings and the card to the games file."""
         self.advanced_engine.accept()
         try:
             GameManager.update_game(self.original_name, self.card.to_dict())
         except RuntimeError:
-            logger.exception("Could not autosave game %s", self.original_name)
+            logger.exception(f"Could not autosave game {self.original_name}")
             return
         self.original_name = self.card.name
-        self.title.setText(self.card.name)
-        self.actions_title.setText(self.tr("Actions — {0}").format(self.card.name))
-        self._load_cover()
-        self._load_layout_art()
+        self._update_header()
         self.game_changed.emit(self.card.name)
 
     def save(self):
         """Compatibility entry point; gamepad editing is autosaved."""
         self._flush_autosave()
 
+    def _leave_detail(self):
+        """Stop image downloads, save and return to the library."""
+        self.image_picker._cancel_workers()
+        self._flush_autosave()
+        self.back_requested.emit()
+
+    def _update_header(self):
+        """Update the header title, subtitle, play button and cover."""
+        self.title.setText(self.card.name)
+        parts = [self.card.prefix]
+        if self.card.label:
+            parts.append(self.card.label)
+        date = self.card.last_played.split(" ")[0] if self.card.last_played else ""
+        parts.append(self.tr("Last played {0}").format(date) if date else self.tr("Never played"))
+        self.subtitle.setText("  ·  ".join(part for part in parts if part))
+        self._update_play_button()
+        path = SystemUtils.get_cover_path(self.card.cover_path, self.card.vndb)
+        pixmap = QPixmap(path) if path else QPixmap()
+        if pixmap.isNull():
+            self.cover.clear()
+            return
+        scaled = pixmap.scaled(self.cover.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        x = max(0, (scaled.width() - self.cover.width()) // 2)
+        y = max(0, (scaled.height() - self.cover.height()) // 2)
+        self.cover.setPixmap(scaled.copy(x, y, self.cover.width(), self.cover.height()))
+
+    def _is_running(self):
+        """Whether this game is running."""
+        return self.actions.process_manager.is_game_running(self.card.name)
+
+    def _update_play_button(self):
+        """Show Play or Stop depending on whether the game runs."""
+        running = self._is_running()
+        self.play_button.setText(self.tr("■ Stop") if running else self.tr("▶ Play"))
+        self.play_button.setProperty("running", running)
+        self.play_button.style().unpolish(self.play_button)
+        self.play_button.style().polish(self.play_button)
+
     def _action_changed(self):
+        """Report that an action changed the game."""
         self.game_changed.emit(self.card.name)
 
     def _running_state_changed(self, name):
+        """Update the play button and tracking rows when this game starts or stops."""
         if name == self.card.name:
+            if not self._is_running():
+                self.tracking_stats = {}
             self._update_play_button()
+            self._rebuild_actions_keeping_row()
 
-    def _update_play_button(self):
-        running = self.actions.process_manager.is_game_running(self.card.name)
-        self.play_button.setText(self.tr("■ Stop") if running else self.tr("▶ Play"))
-        if self.actions_play_button:
-            self.actions_play_button.setText(self.tr("■ Stop") if running else self.tr("▶ Play"))
-        for button in (self.play_button, self.actions_play_button):
-            if button is None:
-                continue
-            button.setProperty("running", running)
-            button.style().unpolish(button)
-            button.style().polish(button)
-
-    def _section_changed(self, index):
-        self.pages.setCurrentIndex(index)
-        self.sections.setFocus(Qt.OtherFocusReason)
-        self._mark_controller_focus(self.sections)
-        self._section_navigation_pending = True
-        QTimer.singleShot(0, self._scroll_to_sections)
-
-    def _scroll_to_sections(self):
-        scroll_bar = self.detail_scroll.verticalScrollBar()
-        scroll_bar.setValue(max(0, self.sections.y() - 10))
-
-    def _change_section(self, delta):
-        self._detail_entry_pending = False
-        count = self.sections.count()
-        self.sections.setCurrentIndex((self.sections.currentIndex() + delta) % count)
-
-    def _focus_first_section_control(self):
-        if self.sections.currentIndex() == 0:
-            candidates = list(self.env_checkboxes.values())
-        else:
-            page = self.pages.currentWidget()
-            candidates = []
-            for widget_type in (
-                QCheckBox, QLineEdit, QComboBox, QSpinBox, QPushButton
-            ):
-                candidates.extend(page.findChildren(widget_type))
-            candidates.sort(
-                key=lambda widget: (
-                    widget.mapTo(page, widget.rect().topLeft()).y(),
-                    widget.mapTo(page, widget.rect().topLeft()).x(),
-                    isinstance(widget, QPushButton),
-                )
-            )
-        for widget in candidates:
-            if widget.isVisible() and widget.isEnabled():
-                widget.setFocus(Qt.OtherFocusReason)
-                self._mark_controller_focus(widget)
-                self._section_navigation_pending = False
-                self.detail_scroll.ensureWidgetVisible(widget, 20, 20)
-                return True
-        return False
-
-    def _focus_detail_widget(self, widget):
-        if widget is None or not widget.isVisible() or not widget.isEnabled():
-            return False
-        widget.setFocus(Qt.OtherFocusReason)
-        self._mark_controller_focus(widget)
-        self.detail_scroll.ensureWidgetVisible(widget, 20, 20)
-        return True
-
-    def _navigate_upper_form(self, action, focus):
-        """Navigate form rows vertically and their side actions horizontally."""
-        primary = [
-            self.name_edit,
-            self.path_edit,
-            self.prefix_button,
-            self.metadata_edit,
-            self.gdrive_checkbox,
-            self.label_button,
-            self.sections,
-        ]
-        side_for = {
-            self.path_edit: self.path_browse_button,
-            self.prefix_button: self.add_prefix_button,
-            self.metadata_edit: self.savedata_button,
-            self.label_button: self.add_label_button,
-        }
-        primary_for_side = {side: main for main, side in side_for.items()}
-
-        if focus in primary_for_side:
-            main = primary_for_side[focus]
-            if action in ("navigate_left", "navigate_right"):
-                return self._focus_detail_widget(main)
-            index = primary.index(main)
-            delta = -1 if action == "navigate_up" else 1
-            if action in ("navigate_up", "navigate_down"):
-                return self._focus_detail_widget(
-                    primary[max(0, min(len(primary) - 1, index + delta))]
-                )
-            return True
-
-        if focus not in primary:
-            return False
-        if action == "navigate_right" and focus in side_for:
-            return self._focus_detail_widget(side_for[focus])
-        if action == "navigate_left":
-            return True
-        if action in ("navigate_up", "navigate_down"):
-            index = primary.index(focus)
-            if action == "navigate_up" and index == 0:
-                return self._focus_detail_widget(self.back_button)
-            delta = -1 if action == "navigate_up" else 1
-            target_index = max(0, min(len(primary) - 1, index + delta))
-            return self._focus_detail_widget(primary[target_index])
-        return True
-
-    def _mark_controller_focus(self, widget):
-        previous = self._controller_focus_widget
-        if previous is widget:
-            return
-        if previous is not None:
-            previous.setProperty("controllerSelected", False)
-            previous.style().unpolish(previous)
-            previous.style().polish(previous)
-        self._controller_focus_widget = widget
-        if widget is not None:
-            widget.setProperty("controllerSelected", True)
-            widget.style().unpolish(widget)
-            widget.style().polish(widget)
-
-    def handle_gamepad_action(self, action):
-        showing_actions = self.view_stack.currentWidget() is self.actions_page
-        if showing_actions:
-            if action in ("back", "secondary_action"):
-                self._hide_actions_page()
-                return
-            if action == "primary_action":
-                self.actions.toggle_game(self.card)
-                return
-            if action.startswith("navigate_"):
-                delta = -1 if action in ("navigate_left", "navigate_up") else 1
-                self._focus_action_button(delta)
-                return
-            if action == "accept":
-                focus = QApplication.focusWidget()
-                buttons = self._visible_action_buttons()
-                if isinstance(focus, QPushButton):
-                    focus.click()
-                elif buttons:
-                    buttons[self.selected_action_index].click()
-                return
-        showing_prefixes = self.view_stack.currentWidget() is self.prefix_page
-        if showing_prefixes:
-            if action == "back":
-                self._hide_prefix_page()
-                return
-            if action == "primary_action":
-                self.actions.toggle_game(self.card)
-                return
-            if action in ("navigate_up", "navigate_down"):
-                count = self.prefix_list.count()
-                if count:
-                    delta = -1 if action == "navigate_up" else 1
-                    self.prefix_list.setCurrentRow(
-                        (self.prefix_list.currentRow() + delta) % count
-                    )
-                return
-            if action == "accept":
-                self._select_choice_item()
-                return
-        if action == "back":
-            self._leave_detail()
-            return
-        if action == "previous_section":
-            self._change_section(-1)
-            return
-        if action == "next_section":
-            self._change_section(1)
-            return
-        if action == "primary_action":
-            self.actions.toggle_game(self.card)
-            return
-        if action == "secondary_action":
-            self._show_actions_page()
-            return
-        if action.startswith("navigate_"):
-            focus = QApplication.focusWidget() or self._controller_focus_widget
-            if action == "navigate_down" and self._detail_entry_pending:
-                self._detail_entry_pending = False
-                self._focus_detail_widget(self.name_edit)
-                return
-            self._detail_entry_pending = False
-            if (
-                action == "navigate_down"
-                and (focus is self.sections or self._section_navigation_pending)
-            ):
-                self._focus_first_section_control()
-                return
-            self._section_navigation_pending = False
-            if self._navigate_upper_form(action, focus):
-                return
-            if isinstance(focus, QSpinBox):
-                deltas = {
-                    "navigate_up": 1,
-                    "navigate_down": -1,
-                    "navigate_left": -10,
-                    "navigate_right": 10,
-                }
-                focus.setValue(focus.value() + deltas[action])
-                return
-            if isinstance(focus, QComboBox) and action in (
-                "navigate_up", "navigate_down"
-            ):
-                delta = -1 if action == "navigate_up" else 1
-                focus.setCurrentIndex(
-                    (focus.currentIndex() + delta) % max(1, focus.count())
-                )
-                return
-            backwards = action in ("navigate_left", "navigate_up")
-            self.focusNextPrevChild(not backwards)
-            focus = QApplication.focusWidget()
-            if focus:
-                focus.ensurePolished()
-                self._mark_controller_focus(focus)
-            return
-        if action == "accept":
-            focus = QApplication.focusWidget() or self._controller_focus_widget
-            if isinstance(focus, QPushButton):
-                focus.click()
-            elif isinstance(focus, QCheckBox):
-                focus.toggle()
-            elif isinstance(focus, QComboBox):
-                focus.setCurrentIndex(
-                    (focus.currentIndex() + 1) % max(1, focus.count())
-                )
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if not self._layout_pixmap.isNull():
-            QTimer.singleShot(0, self._update_layout_art_geometry)
+    def _prefix_type(self):
+        """Type of the game's prefix, wine by default."""
+        return self.prefixes.get(self.card.prefix, {}).get("type", "wine")
 
     def closeEvent(self, event):
+        """Stop image downloads and save before closing."""
+        self.image_picker._cancel_workers()
         self._flush_autosave()
         super().closeEvent(event)
