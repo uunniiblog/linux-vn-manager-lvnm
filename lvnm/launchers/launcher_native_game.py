@@ -43,6 +43,7 @@ class LauncherNativeGame(LauncherBaseGame):
 
         for key, value in self.game.envvar.items():
             self.env[key] = value
+        self.apply_launch_id()
 
         self.cmd = [str(game_path)]
         self.cmd = self.apply_game_arguments(self.cmd, posix=True)
@@ -122,6 +123,7 @@ class LauncherNativeGame(LauncherBaseGame):
         ]
         for key, value in self.game.envvar.items():
             host_cmd.append(f"--env={key}={value}")
+        host_cmd.append(f"--env={config.LAUNCH_ID_ENV}={self.launch_id}")
 
         # The directory is already applied to the host process. The local cwd
         # only needs to be a path visible from inside the LVNM sandbox.

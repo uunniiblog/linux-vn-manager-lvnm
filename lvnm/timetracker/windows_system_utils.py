@@ -96,6 +96,12 @@ class WindowsSystemUtils:
     def get_process_environ(_pid):
         return ""
 
+    @classmethod
+    def find_window_by_env(cls, utils, _key, _value, process_name, cmdline_hint=None):
+        """Windows can't read another process's environment so find the window by process name."""
+        pids = cls.get_pids_by_name(process_name, cmdline_hint=cmdline_hint)
+        return utils.find_window_by_pid(pids, process_name) if pids else (None, None)
+
     @staticmethod
     def is_swayidle_installed():
         return False

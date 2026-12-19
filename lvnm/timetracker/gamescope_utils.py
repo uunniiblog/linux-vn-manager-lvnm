@@ -6,6 +6,8 @@ from timetracker.system_utils import SystemUtils
 logger = logging.getLogger(__name__)
 
 class GamescopeUtils(DesktopUtilsInterface):
+    has_window_list = False
+
     def __init__(self):
         """
         Since Gamescope focuses one game at a time, if the PID exists

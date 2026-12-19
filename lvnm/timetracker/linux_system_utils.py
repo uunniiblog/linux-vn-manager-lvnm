@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 class LinuxSystemUtils:
     _afk_process = None
     _runtime_type = MainSystemUtils.get_runtime_type()
+    # Processes that open windows with the game's environment but are never the game
+    HELPER_PROCESSES = {"zenity", "yad", "kdialog", "conhost.exe", "cmd.exe", "start.exe", "wineconsole", "wineconsole.exe"}
 
     @staticmethod
     def is_wine_or_proton(pid):
@@ -122,19 +124,116 @@ class LinuxSystemUtils:
     @staticmethod
     def get_full_cmdline(pid):
         """Gets the full command line for a PID. Reads as bytes to handle non-UTF-8 Wine cmdlines."""
+        # cmdline args are null-separated; decode with surrogateescape so no crash on bad bytes
+        return LinuxSystemUtils._read_cmdline(pid).replace(b'\x00', b' ').decode('utf-8', errors='surrogateescape')
+
+    @staticmethod
+    def get_program(pid):
+        """Gets the program a PID runs (argv[0]): a Linux path, or the Windows path for Wine processes. Keeps spaces in paths."""
+        return LinuxSystemUtils._read_cmdline(pid).split(b'\x00')[0].decode('utf-8', errors='surrogateescape')
+
+    @staticmethod
+    def _read_cmdline(pid):
+        """Reads /proc/<pid>/cmdline as bytes, on the host when running as a Flatpak."""
         try:
             if LinuxSystemUtils._runtime_type == "flatpak":
-                result = subprocess.run(["flatpak-spawn", "--host", "cat", f"/proc/{pid}/cmdline"], capture_output=True, timeout=2,)
-                if result.returncode != 0:
-                    return ""
-                raw = result.stdout
-            else:
-                with open(f"/proc/{pid}/cmdline", "rb") as f:
-                    raw = f.read()
-            # cmdline args are null-separated; decode with surrogateescape so no crash on bad bytes
-            return raw.replace(b'\x00', b' ').decode('utf-8', errors='surrogateescape')
+                result = subprocess.run(["flatpak-spawn", "--host", "cat", f"/proc/{pid}/cmdline"], capture_output=True, timeout=2)
+                return result.stdout if result.returncode == 0 else b""
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return f.read()
         except Exception:
-            return ""
+            return b""
+
+    @staticmethod
+    def get_pids_with_env(pids, key, value):
+        """Returns the PIDs whose environment contains key=value."""
+        entry = f"{key}={value}"
+        if not pids:
+            # grep without files would read stdin
+            return set()
+        if LinuxSystemUtils._runtime_type == "flatpak":
+            # One host call for every PID: -z splits environ on NUL, -x matches the whole entry
+            files = [f"/proc/{pid}/environ" for pid in pids]
+            result = subprocess.run(["flatpak-spawn", "--host", "grep", "-lsxzF", "--", entry, *files], capture_output=True, text=True, timeout=5)
+            return {line.split("/")[2] for line in result.stdout.splitlines()}
+
+        matches = set()
+        for pid in pids:
+            try:
+                with open(f"/proc/{pid}/environ", "rb") as f:
+                    if entry.encode() in f.read().split(b"\0"):
+                        matches.add(pid)
+            except OSError:
+                continue
+        return matches
+
+    @staticmethod
+    def is_helper_process(pid):
+        """Checks the program name (Linux path or Windows path under Wine) against HELPER_PROCESSES."""
+        program = LinuxSystemUtils.get_program(pid)
+        is_helper = ntpath.basename(program).lower() in LinuxSystemUtils.HELPER_PROCESSES
+        if is_helper:
+            logger.debug(f"Skipping helper window process {pid}: {program}")
+        return is_helper
+
+    @staticmethod
+    def get_all_pids_with_env(key, value):
+        """Returns every running PID whose environment contains key=value."""
+        if LinuxSystemUtils._runtime_type == "flatpak":
+            # The sandbox can't list host PIDs, so let the host shell expand them
+            script = 'grep -lsxzF -- "$1" /proc/[0-9]*/environ'
+            result = subprocess.run(["flatpak-spawn", "--host", "sh", "-c", script, "sh", f"{key}={value}"], capture_output=True, text=True, timeout=5)
+            return {line.split("/")[2] for line in result.stdout.splitlines()}
+
+        return LinuxSystemUtils.get_pids_with_env([pid for pid in os.listdir("/proc") if pid.isdigit()], key, value)
+
+    @staticmethod
+    def _game_process_rank(pid):
+        """Ranks a launch's processes for a gamescope session: Windows exe outside C:\\windows, then native programs, then Wine services."""
+        program = LinuxSystemUtils.get_program(pid)
+        name = ntpath.basename(program).lower()
+        if not program or name in LinuxSystemUtils.HELPER_PROCESSES:
+            return None
+        if name.endswith(".exe"):
+            return 0 if "\\windows\\" in program.lower() else 2
+        return 1
+
+    @staticmethod
+    def find_process_by_env(key, value):
+        """Gamescope session: there is no window list, so pick the launch's game process (its PID is used as the window ID)."""
+        ranked = []
+        for pid in LinuxSystemUtils.get_all_pids_with_env(key, value):
+            rank = LinuxSystemUtils._game_process_rank(pid)
+            if rank is not None:
+                ranked.append((rank, int(pid)))
+        if not ranked:
+            return None
+
+        rank, pid = max(ranked)
+        logger.debug(f"find_process_by_env: {len(ranked)} process(es) with {key}, picked PID {pid} (rank {rank})")
+        return str(pid)
+
+    @staticmethod
+    def find_window_by_env(utils, key, value, _process_name, _cmdline_hint=None):
+        """Finds the newest window owned by a process launched with key=value, whatever its executable is called."""
+        if not utils.has_window_list:
+            pid = LinuxSystemUtils.find_process_by_env(key, value)
+            return (pid, utils.get_window_name(pid)) if pid else (None, None)
+
+        window_pids = {}
+        for wid in utils.get_all_window_ids():
+            pid = str(utils.get_window_pid(wid) or "")
+            if pid.isdigit() and pid != "0":
+                window_pids[wid] = pid
+
+        marked_pids = LinuxSystemUtils.get_pids_with_env(set(window_pids.values()), key, value)
+        candidates = [(int(pid), wid) for wid, pid in window_pids.items() if pid in marked_pids and not LinuxSystemUtils.is_helper_process(pid)]
+        if not candidates:
+            return None, None
+
+        pid, wid = max(candidates)
+        logger.debug(f"find_window_by_env: {len(candidates)} window(s) with {key}, picked PID {pid} WID {wid}")
+        return wid, utils.get_window_name(wid)
 
     @staticmethod
     def get_pids_by_name(process_name, cmdline_hint=None):

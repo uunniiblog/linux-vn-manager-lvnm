@@ -23,6 +23,7 @@ class LauncherEmulatorGame(LauncherBaseGame):
         # Add user-defined environment variables
         for key, val in self.game.envvar.items():
             self.env[key] = val
+        self.apply_launch_id()
 
         emulator_path = self.prefix_info["path"]
         emulator_type = self.prefix_info["type"]
@@ -191,6 +192,7 @@ class LauncherEmulatorGame(LauncherBaseGame):
         ]
         for key, value in self.game.envvar.items():
             host_cmd.append(f"--env={key}={value}")
+        host_cmd.append(f"--env={config.LAUNCH_ID_ENV}={self.launch_id}")
 
         self.game_dir = home
         logger.info(f"Using host command for emulator: {emulator_path}")

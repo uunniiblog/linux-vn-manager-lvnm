@@ -109,16 +109,20 @@ class GameProcessManager(QObject):
             # The tracked OS process is the emulator binary in this case
             emulator_path = runner.prefix_info["path"]
             log_name = game_card.prefix + "_" + name
-            tracking = TrackingController(None, emulator_path, save_interval=save_interval, afk_timer=afk_timer, emulator_hint=runner.cmdline_hint, log_name=log_name)
+            tracking = TrackingController(None, emulator_path, save_interval=save_interval, afk_timer=afk_timer, emulator_hint=runner.cmdline_hint, log_name=log_name, launch_id=runner.launch_id)
         else:
-            tracking = TrackingController(None, game_card.path, save_interval=save_interval, afk_timer=afk_timer)
+            tracking = TrackingController(None, game_card.path, save_interval=save_interval, afk_timer=afk_timer, launch_id=runner.launch_id if runner else None)
         
         # Route tracking stats to signal
         tracking.stats_received.connect(lambda stats, n=name: self.tracking_updated.emit(n, stats))
         
         # Start tracking if autostart
         if self._should_autostart_timetracker(game_card, timetracker_settings):
-            tracking.start_auto_tracking()
+            # Without a runner the game wasn't launched by LVNM, so it has no launch id
+            if runner:
+                tracking.start_auto_tracking()
+            else:
+                tracking.start_headless_tracking()
             
         self.active_trackers[name] = tracking
         return tracking

@@ -256,6 +256,8 @@ NATIVE = "native"
 WINDOWS_PREFIX_NAME = "Windows"
 WINDOWS = "windows"
 
+LAUNCH_ID_ENV = "LVNM_LAUNCH_ID"
+
 # Available UI languages ("" = follow system locale)
 LANGUAGES = [
     {"code": "", "name": "System"},

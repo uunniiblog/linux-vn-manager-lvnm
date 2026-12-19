@@ -52,6 +52,7 @@ class LauncherWineGame(LauncherBaseGame):
         # Add user-defined environment variables
         for key, val in self.game.envvar.items():
             self.env[key] = val
+        self.apply_launch_id()
             
         # Handle DLL Overrides
         if self.game.dlloverride:

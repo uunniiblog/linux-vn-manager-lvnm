@@ -1,6 +1,9 @@
 from abc import ABC, abstractmethod
 
 class DesktopUtilsInterface(ABC):
+    # False for gamescope sessions, where window IDs are game PIDs
+    has_window_list = True
+
     @abstractmethod
     def get_all_window_ids(self): pass
 

@@ -6,6 +6,7 @@ import shutil
 import logging
 import config
 import time
+import uuid
 import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -30,6 +31,7 @@ class LauncherBaseGame(ABC):
         self.env: dict = {}
         self.cmd: list = []
         self.process = None
+        self.launch_id = uuid.uuid4().hex
         self.logs = deque(maxlen=2000)
         self.settings = SettingsManager()
 
@@ -68,6 +70,14 @@ class LauncherBaseGame(ABC):
 
     def _get_prefix_info(self, prefix_name: str):
         return PrefixManager.resolve_prefix_info(prefix_name)
+
+    def apply_launch_id(self):
+        """Marks the launch environment so the timetracker can find windows of every process the game starts."""
+        self.env[config.LAUNCH_ID_ENV] = self.launch_id
+
+    def env_without_launch_id(self) -> dict:
+        """Environment for helper processes (scripts, upscaler) that must not be mistaken for the game."""
+        return {key: value for key, value in self.env.items() if key != config.LAUNCH_ID_ENV}
 
     def apply_gamescope(self, cmd: list) -> list:
         """Wraps a command with gamescope if enabled"""
@@ -108,7 +118,7 @@ class LauncherBaseGame(ABC):
             env = self.env
             env.pop("LD_PRELOAD", None)
 
-            ExecutionManager.run_detached(cmd, env, cwd=getattr(self, "game_dir", None), suppress_stdout=False)
+            ExecutionManager.run_detached(cmd, self.env_without_launch_id(), cwd=getattr(self, "game_dir", None), suppress_stdout=False)
         except Exception as e:
             logger.error(f"Failed to launch script {script_path}: {e}")
 
@@ -140,7 +150,7 @@ class LauncherBaseGame(ABC):
             cmd = [upscale_path, "--target-title-regex", f"^{re.escape(title)}$"] + shlex.split(upscale_params)
             logger.info(f"_launch_linux_rt_upscaler: Launching linux-rt-upscaler: {shlex.join(cmd)}.")
 
-            proc = ExecutionManager.run(cmd, self.env, wait=False, cwd=self.game_dir, log_callback=self._add_log_line, detached=True)
+            proc = ExecutionManager.run(cmd, self.env_without_launch_id(), wait=False, cwd=self.game_dir, log_callback=self._add_log_line, detached=True)
             exit_code = proc.wait()
             if exit_code != 0:
                 logger.error(f"_launch_linux_rt_upscaler: linux-rt-upscaler exited with code {exit_code}, see the game log for its output.")
@@ -167,12 +177,14 @@ class LauncherBaseGame(ABC):
                         return
                 else:
                     pids = TimeTrackUtils.get_pids_by_name(target_process, cmdline_hint=cmdline_hint)
-                    if pids:
-                        wid, title = utils.find_window_by_pid(pids, target_process)
-                        if wid and title:
-                            logger.info(f"{label}: Window detected '{title}' (WID: {wid}) after {attempt} attempt(s).")
-                            on_found(wid, title)
-                            return
+                    wid, title = utils.find_window_by_pid(pids, target_process) if pids else (None, None)
+                    # Launcher exes start the real game under another name: match any window whose process carries this launch's marker
+                    if not wid:
+                        wid, title = TimeTrackUtils.find_window_by_env(utils, config.LAUNCH_ID_ENV, self.launch_id, target_process, cmdline_hint)
+                    if wid and title:
+                        logger.info(f"{label}: Window detected '{title}' (WID: {wid}) after {attempt} attempt(s).")
+                        on_found(wid, title)
+                        return
 
                 time.sleep(poll_interval)
 
