@@ -37,6 +37,15 @@ LABELS = {
 }
 ENTER_LABEL = QT_TRANSLATE_NOOP("GamepadKeyboard", "Enter")
 CAPS_LABEL = QT_TRANSLATE_NOOP("GamepadKeyboard", "⇪  Caps")
+# Largest key row height and keyboard widths, unscaled: the keys grow into free space up to these so they're easy to hit with a touchpad
+MAX_KEY_HEIGHT = 96
+MAX_WIDTH = 1800
+MAX_NUMBERS_WIDTH = 840
+
+# Label font sizes per pixel of key row height (20px and 17px on 64px rows), never smaller than at 64px rows
+KEY_FONT_RATIO = 20 / 64
+SPECIAL_FONT_RATIO = 17 / 64
+
 # Steam sets these when it runs LVNM on a Steam Deck or in its Big Picture/Gaming Mode session, where Steam + X opens its own keyboard
 STEAM_KEYBOARD_VARIABLES = ("SteamDeck", "SteamGamepadUI")
 
@@ -44,9 +53,9 @@ STYLE = """
     QFrame#gamepadKeyboard { background: #1d1b21; border-radius: 14px; }
     QPushButton#gamepadKey {
         min-width: 0; min-height: 30px; padding: 0 6px; border-radius: 8px; border: 2px solid transparent; font-weight: 400;
-        background: #2b2731; color: #f3eef7; font-size: 20px;
+        background: #2b2731; color: #f3eef7; font-size: KEY_FONT;
     }
-    QPushButton#gamepadKey[special="true"] { background: #232027; color: #cfc6d8; font-size: 17px; }
+    QPushButton#gamepadKey[special="true"] { background: #232027; color: #cfc6d8; font-size: SPECIAL_FONT; }
     QPushButton#gamepadKey[active="true"] { color: #c9a4ff; }
     QPushButton#gamepadKey[enter="true"] { background: #2d7d38; color: white; font-weight: 700; }
     QPushButton#gamepadKey[current="true"] { border-color: #bd8cff; background: #3a3342; color: white; }
@@ -80,7 +89,8 @@ class GamepadKeyboard(QFrame):
         """Build an empty keyboard."""
         super().__init__(parent)
         self.setObjectName("gamepadKeyboard")
-        self.setStyleSheet(scale_style(STYLE))
+        self._font_size = 0
+        self._apply_font_size(px(20))
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.target = None
@@ -124,6 +134,22 @@ class GamepadKeyboard(QFrame):
     def minimumSizeHint(self):
         """Smallest usable keys: 30px rows at 100% zoom."""
         return QSize(px(240), self._height_for(30))
+
+    def resizeEvent(self, event):
+        """Grow the key labels with the keys."""
+        super().resizeEvent(event)
+        rows = self.keys[-1][0] + 1 if self.keys else 5
+        margins = self.grid.contentsMargins()
+        row_height = (self.height() - margins.top() - margins.bottom() - (rows - 1) * self.grid.spacing()) / rows
+        self._apply_font_size(max(px(20), round(row_height * KEY_FONT_RATIO)))
+
+    def _apply_font_size(self, size):
+        """Restyle the keys with ``size`` pixel labels, and special keys a bit smaller, when it changed."""
+        if size == self._font_size:
+            return
+        self._font_size = size
+        special = round(size * SPECIAL_FONT_RATIO / KEY_FONT_RATIO)
+        self.setStyleSheet(scale_style(STYLE).replace("KEY_FONT", f"{size}px").replace("SPECIAL_FONT", f"{special}px"))
 
     def _height_for(self, key_height):
         """Keyboard height for rows of keys of the given unscaled height."""
@@ -175,7 +201,7 @@ class GamepadKeyboard(QFrame):
                 button.setFocusPolicy(Qt.NoFocus)
                 # Width ignores the label so every unit column is the same width
                 button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-                button.setMaximumHeight(px(64))
+                button.setMaximumHeight(px(MAX_KEY_HEIGHT))
                 button.setProperty("special", len(key) > 1)
                 button.setProperty("enter", key == ENTER)
                 index = len(self.keys)
@@ -190,8 +216,8 @@ class GamepadKeyboard(QFrame):
         self.current = 0
         self._column = 0.5
         self._refresh_labels()
-        # Keys stop growing at 64px rows, and the keyboard with them so the rows stay together; the number pad stays narrow
-        self.setMaximumSize(px(560) if layout_name == "numbers" else px(1200), self._height_for(64))
+        # Keys stop growing at MAX_KEY_HEIGHT rows, and the keyboard with them so the rows stay together; the number pad stays narrow
+        self.setMaximumSize(px(MAX_NUMBERS_WIDTH) if layout_name == "numbers" else px(MAX_WIDTH), self._height_for(MAX_KEY_HEIGHT))
         self.updateGeometry()
 
     def _label(self, key):
