@@ -109,12 +109,34 @@ function report(msg) {
     print("[TIMETRACKER_JS] " + msg);
 }
 
+function isLargeEnough(w) {
+    var wWidth = w.frameGeometry ? w.frameGeometry.width : (w.width || 0);
+    var wHeight = w.frameGeometry ? w.frameGeometry.height : (w.height || 0);
+    return wWidth >= 100 && wHeight >= 100;
+}
+
+function waitForSize(w) {
+    // Wine maps some windows tiny first and resizes them afterwards, so report them once they grow.
+    try {
+        var onGeometry = function() {
+            if (!isLargeEnough(w)) return;
+            w.frameGeometryChanged.disconnect(onGeometry);
+            report("window grew large enough: " + w.caption);
+            emitAdded(w);
+        };
+        w.frameGeometryChanged.connect(onGeometry);
+    } catch (e) {
+        report("ERROR in waitForSize: " + e);
+    }
+}
+
 function emitAdded(w) {
     if (!w) return;
     try {
-        var wWidth = w.frameGeometry ? w.frameGeometry.width : (w.width || 0);
-        var wHeight = w.frameGeometry ? w.frameGeometry.height : (w.height || 0);
-        if (wWidth < 100 || wHeight < 100) return;
+        if (!isLargeEnough(w)) {
+            waitForSize(w);
+            return;
+        }
 
         var windowId = w.internalId ? ("" + w.internalId) : "";
         var processId = w.pid ? ("" + w.pid) : "";
