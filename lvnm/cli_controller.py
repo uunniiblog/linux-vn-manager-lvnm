@@ -11,6 +11,7 @@ from launchers.launcher_factory import create_launcher
 from game_manager import GameManager
 from prefix_manager import PrefixManager
 from settings_manager import SettingsManager
+from system_utils import SystemUtils
 from timetracker.tracking_controller import TrackingController
 from savedata_manager import SavedataManager
 from timetracker.log_manager import LogManager
@@ -118,6 +119,7 @@ class CliController(QObject):
         logger.info(f"{Path(game_path).name} exited with code {runner.process.returncode}")
 
     def headless_run(self, game, is_steam=False):
+        SystemUtils.print_diagnostic_report()
         runner = create_launcher(game, is_steam=is_steam)
         runner.load_data()
         
