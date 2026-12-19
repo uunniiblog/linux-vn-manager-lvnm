@@ -224,6 +224,9 @@ class GamescopeWorker(TrackerWorker):
         # Pass None for window_id to the parent class
         super().__init__(None, app_name, process_name, desktop_utils, log_file, refresh_interval, save_interval, afk_timer, gamescope_ses=True, launch_id=launch_id)
         self.target_pid = target_pid
+        # TEMPORARY: gamescope focus/overlay/input debug logging, remove after testing
+        from timetracker.gamescope_debug import GamescopeDebug
+        self.gamescope_debug = GamescopeDebug(launch_id)
 
     def is_window_open(self):
         """
@@ -251,4 +254,6 @@ class GamescopeWorker(TrackerWorker):
         """
         If the game is open, it is true
         """
+        # TEMPORARY: gamescope focus/overlay/input debug logging, remove after testing
+        self.gamescope_debug.poll()
         return True
