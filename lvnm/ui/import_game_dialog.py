@@ -258,11 +258,7 @@ class ImportGameDialog(QDialog):
             logger.error(f"Unknown runner type '{runner_type}' in import file.")
             return
 
-        base_path = (
-            self.user_settings.get(config.USER_CONF_PROTON_RUNNERS_PATH, config.PROTON_RUNNERS_DIR) if runner_type == "proton" 
-            else self.user_settings.get(config.USER_CONF_WINE_RUNNERS_PATH, config.WINE_RUNNERS_DIR)
-        )
-        runner_path = Path(base_path) / runner_name
+        runner_path = self.runner_path()
         runner_exists = RunnerManagerInterface.is_runner_valid(runner_path)
 
         shared_data = {
@@ -322,6 +318,15 @@ class ImportGameDialog(QDialog):
         # Closes the Import Game dialog when closing the log dialog
         if getattr(self, '_import_success', False):
             self.accept()
+
+    def runner_path(self):
+        """Where the import file's runner is, or will be once downloaded."""
+        runner_type = self.prefix_data.get("type", "")
+        base_path = (
+            self.user_settings.get(config.USER_CONF_PROTON_RUNNERS_PATH, config.PROTON_RUNNERS_DIR) if runner_type == "proton"
+            else self.user_settings.get(config.USER_CONF_WINE_RUNNERS_PATH, config.WINE_RUNNERS_DIR)
+        )
+        return Path(base_path) / self.prefix_data.get("runner", "")
 
     def _import_env_vars(self):
         """Registers missing env variables from the import"""

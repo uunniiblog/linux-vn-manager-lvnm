@@ -1,7 +1,7 @@
 import threading
 import shlex
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QTextEdit, QPushButton
-from PySide6.QtCore import QProcess, QProcessEnvironment, Signal, Slot
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, Signal, Slot
 from PySide6.QtGui import QTextCursor
 import logging
 from execution_manager import ExecutionManager
@@ -43,6 +43,17 @@ class ConsoleDialog(QDialog):
         self.current_callback = None
         self.completed_successfully = False
 
+    def _allow_close(self):
+        """Enables Close once the queue stops and focus it, so it can be closed quickly."""
+        self.close_btn.setEnabled(True)
+        self.close_btn.setDefault(True)
+        self.close_btn.setFocus(Qt.OtherFocusReason)
+
+    def reject(self):
+        """Ignore Esc, the controller's B and the window close button while tasks are still running."""
+        if self.close_btn.isEnabled():
+            super().reject()
+
     def add_task(self, cmd, env, description, on_finished_callback=None):
         """Adds a command to the queue."""
         self.task_queue.append({
@@ -57,7 +68,7 @@ class ConsoleDialog(QDialog):
         self.completed_successfully = False
         if not self.task_queue:
             self.console.append(self.tr("\n[Done] No tasks to execute."))
-            self.close_btn.setEnabled(True)
+            self._allow_close()
             self.completed_successfully = True
             return
         self._run_next()
@@ -98,7 +109,7 @@ class ConsoleDialog(QDialog):
 
         else:
             self.console.append(self.tr("\n--- All tasks completed successfully ---"))
-            self.close_btn.setEnabled(True)
+            self._allow_close()
             self.completed_successfully = True
             self.finished_all.emit()
 
@@ -139,9 +150,9 @@ class ConsoleDialog(QDialog):
         message = self.tr("\n[ERROR] {}").format(error_message)
         self.console.append(message)
         self.console.append(self.tr("\nTask queue aborted due to error."))
-        self.close_btn.setEnabled(True)
+        self._allow_close()
         self.failed.emit(error_message)
-        logger.error("Console task queue aborted: %s", error_message)
+        logger.error(f"Console task queue aborted: {error_message}")
 
     def _on_process_error(self, error):
         """Captures errors when the process fails to start or crashes."""

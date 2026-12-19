@@ -459,16 +459,43 @@ class GameListItem(QWidget):
             return self.tr("{h}h {m}m").format(h=h, m=m)
         return self.tr("{}m").format(m)
 
+class GameLogFeed:
+    """Live log of a game, used by LogViewerDialog and LogViewerDialog"""
+
+    def __init__(self, name):
+        self.name = name
+        self.process_manager = GameProcessManager.get_instance()
+        self.runner = None
+        self.history = ""
+        self.text = ""
+
+    def read(self):
+        """Reads the log from the game runners and handles new launches"""
+        data = self.process_manager.active_runners.get(self.name) or self.process_manager.runners_logs.get(self.name)
+        if hasattr(data, "get_full_log") and data is not self.runner:
+            if self.text:
+                self.history = f"{self.text}\n\n--- New Instance Started ---\n\n"
+            self.runner = data
+        if hasattr(data, "get_full_log"):
+            self.text = self.history + data.get_full_log()
+        elif isinstance(data, str):
+            self.text = self.history + data
+        else:
+            return None
+        return self.text
+
+    def is_running(self):
+        return self.process_manager.is_game_running(self.name)
+
 class LogViewerDialog(QDialog):
     def __init__(self, name, parent=None):
         super().__init__(parent)
         self.setWindowTitle(self.tr("Execution Logs: {}").format(name))
         self.resize(800, 600)
         self.setModal(False)
-        self.runner = None
-        self.process_manager = GameProcessManager.get_instance()
+        self.feed = GameLogFeed(name)
         self.name = name
-        self.history_buffer = ""
+        self._last_rendered = ""
         
         layout = QVBoxLayout(self)
         
@@ -494,44 +521,16 @@ class LogViewerDialog(QDialog):
         self.update_logs()
 
     def update_logs(self):
-        """
-        Update logs in real time. If a new instance starts running append it to current logs.
-        Logs can be an active runner or a string data if the game was closed        
-        """
-        # Check for live logs or get full log from closed game
-        data = self.process_manager.active_runners.get(self.name)
-        if not data:
-            data = self.process_manager.runners_logs.get(self.name)
-
-        # Detect transition to a NEW active runner instance
-        is_new_runner = hasattr(data, "get_full_log") and data != self.runner
-        
-        if is_new_runner:
-            # If already showing a log save it before starting
-            if getattr(self, "_last_rendered", ""):
-                self.history_buffer = self._last_rendered + "\n\n--- New Instance Started ---\n\n"
-            
-            # Track new runner object
-            self.runner = data
-
-        # Display log by runner or str
-        if hasattr(data, "get_full_log"):
-            full_display_content = self.history_buffer + data.get_full_log()
-        elif isinstance(data, str):
-            full_display_content = self.history_buffer + data
-        else:
-            # No data found for this game
+        """Update logs in real time"""
+        full_display_content = self.feed.read()
+        if full_display_content is None or full_display_content == self._last_rendered:
             return
-        
-        # Update
-        if getattr(self, "_last_rendered", "") != full_display_content:
-            scrollbar = self.text_area.verticalScrollBar()
-            at_bottom = scrollbar.value() == scrollbar.maximum()
-            self.text_area.setPlainText(full_display_content)
-            self._last_rendered = full_display_content
-            
-            if at_bottom:
-                scrollbar.setValue(scrollbar.maximum())
+        scrollbar = self.text_area.verticalScrollBar()
+        at_bottom = scrollbar.value() == scrollbar.maximum()
+        self.text_area.setPlainText(full_display_content)
+        self._last_rendered = full_display_content
+        if at_bottom:
+            scrollbar.setValue(scrollbar.maximum())
 
     def closeEvent(self, event):
         self.timer.stop()

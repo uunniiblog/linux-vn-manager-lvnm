@@ -426,7 +426,12 @@ class GameTab(QWidget):
 
     def _get_ordered_labels(self, saved_labels):
         """Return saved labels in their persisted UI order, adding new labels at the end."""
-        stored_order = self.settings.value(self.LABEL_ORDER_SETTINGS_KEY, [])
+        return self.get_ordered_labels(self.settings, saved_labels)
+
+    @classmethod
+    def get_ordered_labels(cls, settings, saved_labels):
+        """Return saved labels in the order stored in settings, adding new labels alphabetically at the end."""
+        stored_order = settings.value(cls.LABEL_ORDER_SETTINGS_KEY, [])
         if isinstance(stored_order, str):
             stored_order = [stored_order] if stored_order else []
         else:
@@ -442,7 +447,7 @@ class GameTab(QWidget):
         ordered_labels.extend(missing_labels)
 
         if ordered_labels != stored_order:
-            self.settings.setValue(self.LABEL_ORDER_SETTINGS_KEY, ordered_labels)
+            settings.setValue(cls.LABEL_ORDER_SETTINGS_KEY, ordered_labels)
 
         return ordered_labels
 

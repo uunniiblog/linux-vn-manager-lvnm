@@ -209,30 +209,34 @@ class RunnerSubTab(QWidget):
         if dialog.exec():
             rel_data, arch = dialog.get_selection()
             if rel_data:
-                try:
-                    console = ConsoleDialog(self)
-                    console.setWindowTitle(self.tr("Installing {runner}: {tag}").format(runner=self.runner_type.capitalize(), tag=rel_data['tag']))
+                self.install_release(rel_data, arch)
 
-                    shared_data = {"downloaded_path": None}
-                    # Create Download Task
-                    download_task = lambda logger: self._task_download(logger, rel_data, arch, shared_data)
-                    # Create Extract Task
-                    extract_task = lambda logger: self._task_extract(logger, rel_data, shared_data)
+    def install_release(self, rel_data, arch=None):
+        """Download and extract a release in a console window"""
+        try:
+            console = ConsoleDialog(self)
+            console.setWindowTitle(self.tr("Installing {runner}: {tag}").format(runner=self.runner_type.capitalize(), tag=rel_data['tag']))
 
-                    # Add the task to the queue
-                    console.add_task(download_task, {}, f"Downloading Version {rel_data['tag']}")
-                    console.add_task(extract_task, {}, "Extracting runner")
-                    
-                    # Connect refresh to finish and start queue
-                    console.finished_all.connect(self.refresh_list)
-                    console.start_queue()
-                    console.exec()
-                except RuntimeError as e:
-                    QMessageBox.critical(
-                        self,
-                        self.tr("Error"),
-                        self.tr(str(e))
-                    )
+            shared_data = {"downloaded_path": None}
+            # Create Download Task
+            download_task = lambda logger: self._task_download(logger, rel_data, arch, shared_data)
+            # Create Extract Task
+            extract_task = lambda logger: self._task_extract(logger, rel_data, shared_data)
+
+            # Add the task to the queue
+            console.add_task(download_task, {}, f"Downloading Version {rel_data['tag']}")
+            console.add_task(extract_task, {}, "Extracting runner")
+
+            # Connect refresh to finish and start queue
+            console.finished_all.connect(self.refresh_list)
+            console.start_queue()
+            console.exec()
+        except RuntimeError as e:
+            QMessageBox.critical(
+                self,
+                self.tr("Error"),
+                self.tr(str(e))
+            )
 
     def _task_download(self, console_logger, rel_data, arch, shared_data):
         """Handles the download runner logic."""

@@ -38,6 +38,7 @@ class SettingsTab(SettingsPage):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll = scroll
         
         container = QWidget()
         main_layout = QVBoxLayout(container)
@@ -45,7 +46,8 @@ class SettingsTab(SettingsPage):
         main_layout.setSpacing(20)
         
         main_layout.addWidget(self._build_settings_group())
-        main_layout.addWidget(self._build_appearance_group())
+        self.appearance_group = self._build_appearance_group()
+        main_layout.addWidget(self.appearance_group)
         main_layout.addWidget(self._build_directories_group())
         self.texthooking_group = self._build_texthooking_group()
         self.platform_ui.add_widget(main_layout, self.texthooking_group, requires=Feature.WINE_CONFIGURATION)
@@ -331,7 +333,53 @@ class SettingsTab(SettingsPage):
         self.zoom_combo.currentIndexChanged.connect(self.change_zoom)
         appearance_layout.addRow(QLabel(self.tr("UI Zoom:")), self.zoom_combo)
 
+        # The interface this page is shown in: the desktop sidebar, or the cover grid library that reuses this page.
+        self.ui_mode_home = "desktop"
+        self.ui_mode_combo = QComboBox()
+        self.ui_mode_combo.setFixedWidth(200)
+        self.ui_mode_combo.addItem(self.tr("Sidebar"), "desktop")
+        self.ui_mode_combo.addItem(self.tr("Gamepad"), "gamepad")
+        self.ui_mode_combo.addItem(self.tr("Grid"), "cover_grid")
+        self.ui_mode_combo.setToolTip(self.tr("Sidebar: the desktop interface. Gamepad: the controller-friendly interface. Grid: the library as a grid of covers."))
+        self.ui_mode_combo.currentIndexChanged.connect(self._on_ui_mode_changed)
+        appearance_layout.addRow(QLabel(self.tr("Interface:")), self.ui_mode_combo)
+
+        # Cover size of the grid interface's games page, only shown while in the grid interface.
+        self.grid_size_values = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0]
+        self.grid_size_combo = QComboBox()
+        self.grid_size_combo.setFixedWidth(200)
+        for value in self.grid_size_values:
+            self.grid_size_combo.addItem(f"{round(value * 100)}%", value)
+        current_grid_size = self.user_settings.get(config.USER_CONF_COVER_GRID_SIZE, 1.0)
+        self.grid_size_combo.setCurrentIndex(max(0, self.grid_size_combo.findData(current_grid_size)))
+        self.grid_size_combo.setToolTip(self.tr("Size of the covers in the Games page of the grid interface."))
+        self.grid_size_combo.currentIndexChanged.connect(lambda index: self.save_setting(config.USER_CONF_COVER_GRID_SIZE, self.grid_size_values[index]))
+        appearance_layout.addRow(QLabel(self.tr("Grid size:")), self.grid_size_combo)
+        self.appearance_layout = appearance_layout
+        appearance_layout.setRowVisible(self.grid_size_combo, False)
         return appearance_group
+
+    def show_section(self, section):
+        """Scroll to a appearance after switching interfaces."""
+        if section == "appearance":
+            self.scroll.ensureWidgetVisible(self.appearance_group)
+            self.ui_mode_combo.setFocus(Qt.OtherFocusReason)
+
+    def set_ui_mode_home(self, mode):
+        self.ui_mode_home = mode
+        self._show_ui_mode(mode)
+        self.appearance_layout.setRowVisible(self.grid_size_combo, mode == "cover_grid")
+
+    def _show_ui_mode(self, mode):
+        self.ui_mode_combo.blockSignals(True)
+        self.ui_mode_combo.setCurrentIndex(self.ui_mode_combo.findData(mode))
+        self.ui_mode_combo.blockSignals(False)
+
+    def _on_ui_mode_changed(self, index):
+        mode = self.ui_mode_combo.itemData(index)
+        # This page stays in its own interface, so the selector is put back to it once the switch is requested.
+        self._show_ui_mode(self.ui_mode_home)
+        self.window().set_ui_mode(mode, "appearance")
 
     def _build_texthooking_group(self):
         texthooker_group = QGroupBox(self.tr("Texthooker"))
@@ -471,8 +519,9 @@ class SettingsTab(SettingsPage):
         self.covers_delete_btn.clicked.connect(self._on_delete_covers_clicked)
 
         gp_manager = GameProcessManager.get_instance()
-        gp_manager.game_started.connect(lambda: self._set_folders_enabled(False))
-        gp_manager.game_stopped.connect(lambda: self._check_should_re_enable_folders())
+        # Bound methods, not lambdas: Qt drops these connections when this tab is deleted, e.g. when the gamepad interface is rebuilt
+        gp_manager.game_started.connect(self._on_game_started)
+        gp_manager.game_stopped.connect(self._on_game_stopped)
 
     def _open_upscaler_gui(self):
         """Open the bundled or system linux-rt-upscaler GUI."""
@@ -553,6 +602,14 @@ class SettingsTab(SettingsPage):
             self.folder_label.setText(self.tr("Folder configuration is locked while a game is running."))
         else:
             self.folder_label.setText(self.tr("Folder configuration paths. Changing the folder will move all current files in the folder to the new selected folder.\nUse an empty folder if modifying them. Restart the application after changing any of them."))
+
+    def _on_game_started(self, _game_name):
+        """Lock the folder settings while a game runs."""
+        self._set_folders_enabled(False)
+
+    def _on_game_stopped(self, _game_name):
+        """Unlock the folder settings once the last game has closed."""
+        self._check_should_re_enable_folders()
 
     def _check_should_re_enable_folders(self):
         """Checks if all games are closed before re-enabling inputs."""
