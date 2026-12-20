@@ -947,6 +947,7 @@ class SystemUtils:
             
             if success:
                 logging.info(f"Added {game_card.name} to Steam. RESTART Steam to show up.")
+            return success
         except Exception as e:
             logging.error(f"Failed to add to Steam: {e}")
             raise RuntimeError(f"Failed to add to Steam:: {e}")

@@ -139,6 +139,7 @@ class GamepadShell(QWidget):
             QLabel#gamepadRowBranch { color: #8c8792; font-size: 18px; }
             QLabel#gamepadRowLabel { color: #f3f0f5; font-size: 19px; }
             QLabel#gamepadRowLabel[danger="true"] { color: #ff7b7b; }
+            QLabel#gamepadRowLabel[success="true"] { color: #4cc35a; }
             QLabel#gamepadRowLabel:disabled, QLabel#gamepadRowValue:disabled { color: #6f6a75; }
             QLabel#gamepadConnection { background: transparent; color: #bd8cff; font-weight: 600; }
             QPushButton#gamepadAltButton {

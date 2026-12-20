@@ -128,29 +128,33 @@ class GamepadGameActions(QObject):
             message_box.critical(self.host, self.tr("Error"), str(exc))
 
     def desktop_shortcut(self, card):
-        """Create a desktop shortcut, asking where to save it if the default location is missing."""
+        """Create a desktop shortcut, asking where to save it if the default location is missing. Returns whether it was created."""
         try:
             SystemUtils.create_desktop_shortcut(card.name, card.cover_path)
         except FileNotFoundError:
             start = str(Path.home() / f"lvnm-{card.name}.desktop")
             path = file_browser.get_save_file_name(self.host, self.tr("Save shortcut as"), start, self.tr("Desktop Entry (*.desktop)"))
             if not path:
-                return
+                return False
             if not path.endswith(".desktop"):
                 path += ".desktop"
             try:
                 SystemUtils.create_desktop_shortcut(card.name, card.cover_path, target_path=path)
             except RuntimeError as exc:
                 message_box.critical(self.host, self.tr("Error"), str(exc))
+                return False
         except RuntimeError as exc:
             message_box.critical(self.host, self.tr("Error"), str(exc))
+            return False
+        return True
 
     def steam_shortcut(self, card):
-        """Add the game to Steam as a non-Steam shortcut."""
+        """Add the game to Steam as a non-Steam shortcut. Returns whether it was added."""
         try:
-            SystemUtils.add_to_steam(card)
+            return SystemUtils.add_to_steam(card)
         except RuntimeError as exc:
             message_box.critical(self.host, self.tr("Error"), str(exc))
+            return False
 
     def duplicate(self, card):
         """Duplicate the game entry and notify listeners."""

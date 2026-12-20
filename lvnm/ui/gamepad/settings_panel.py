@@ -1,4 +1,4 @@
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QIntValidator, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -687,6 +687,16 @@ class SettingsRow(QFrame):
             else:
                 self.value.setText(self.value.fontMetrics().elidedText(text, Qt.ElideMiddle, max(80, self.value.width())))
             self.value.setToolTip(str(value or ""))
+
+    def flash_success(self, duration_ms=2000):
+        """Show the label in green for a moment to confirm the row's action finished."""
+        self._set_label_success(True)
+        QTimer.singleShot(duration_ms, self, lambda: self._set_label_success(False))
+
+    def _set_label_success(self, success):
+        self.label.setProperty("success", success)
+        self.label.style().unpolish(self.label)
+        self.label.style().polish(self.label)
 
     def set_selected(self, selected):
         """Show or hide the controller selection frame."""

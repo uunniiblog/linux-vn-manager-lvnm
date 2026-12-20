@@ -145,8 +145,8 @@ class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
         rows += self._tracking_rows()
         rows += [
             self.tr("Shortcuts"),
-            self._row("action", self.tr("Create desktop shortcut"), None, lambda: self.actions.desktop_shortcut(self.card)),
-            self._row("action", self.tr("Add to Steam"), None, lambda: self.actions.steam_shortcut(self.card)),
+            self._row("action", self.tr("Create desktop shortcut"), None, lambda: self._create_shortcut(self.actions.desktop_shortcut)),
+            self._row("action", self.tr("Add to Steam"), None, lambda: self._create_shortcut(self.actions.steam_shortcut)),
             self.tr("Manage"),
             self._row("action", self.tr("Export"), None, lambda: self.actions.export(self.card)),
             self._row("action", self.tr("Duplicate"), None, lambda: self.actions.duplicate(self.card)),
@@ -459,6 +459,12 @@ class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
         if self.prefix_creator and self.view_stack.currentWidget() is self.prefix_creator:
             return self.prefix_creator.gamepad_hints()
         return self._search_hints() or super().gamepad_hints()
+
+    def _create_shortcut(self, create):
+        """Run a shortcut action and flash its row green when it succeeds."""
+        row = self.rows[self.row_index]
+        if create(self.card):
+            row.flash_success()
 
     # ----- value setters -----
 
