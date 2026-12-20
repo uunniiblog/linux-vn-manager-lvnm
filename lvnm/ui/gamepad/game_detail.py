@@ -123,7 +123,7 @@ class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
         categories = [("actions", self.tr("Play & Actions"), self._actions_rows), ("general", self.tr("General"), self._general_rows)]
         if CURRENT_PLATFORM.supports(Feature.WINE_CONFIGURATION):
             categories.append(("environment", self.tr("Environment Variables"), self._environment_rows))
-        if CURRENT_PLATFORM.supports(Feature.GAMESCOPE) or CURRENT_PLATFORM.supports(Feature.RT_UPSCALER):
+        if any(CURRENT_PLATFORM.supports(feature) for feature in (Feature.GAMESCOPE, Feature.RT_UPSCALER, Feature.MAGPIE)):
             categories.append(("display", self.tr("Upscaling"), self._display_rows))
         categories += [("launch", self.tr("Advanced Settings"), self._launch_rows), ("images", self.tr("Images"), self._images_rows)]
         if self._prefix_type() in ("wine", "proton"):
@@ -218,7 +218,63 @@ class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
                 self._row("text", self.tr("Extra parameters"), lambda: self.upscaler_extra,
                           lambda: self._edit_text(self.tr("Upscaler parameters"), self.upscaler_extra, self._set_upscaler_extra), enabled=upscaler_available),
             ]
+        # Magpie, Windows only
+        if CURRENT_PLATFORM.supports(Feature.MAGPIE):
+            from magpie_manager import MagpieManager
+            magpie_available = MagpieManager.is_configured()
+            magpie_enabled = lambda: magpie_available and self.card.magpie.enabled
+            rows += [
+                self.tr("Magpie"),
+                self._row("toggle", self.tr("Magpie"), magpie_enabled, self._toggle_magpie, enabled=lambda: magpie_available,
+                          description=self._magpie_description(magpie_available)),
+                self._row("choice", self.tr("Copy settings from"), lambda: self.card.magpie.base_profile or self.tr("Default profile"),
+                          self._choose_magpie_profile, enabled=magpie_enabled, sub=True),
+                self._row("choice", self.tr("Auto scale"), lambda: self._magpie_auto_scale_options()[self.card.magpie.auto_scale],
+                          self._choose_magpie_auto_scale, enabled=magpie_enabled, sub=True),
+            ]
         return rows
+
+    def _magpie_description(self, available):
+        """Explain the Magpie toggle, with the window found on an earlier launch."""
+        from magpie_manager import MagpieManager
+        if not available:
+            return self.tr("Set the path to Magpie.exe in Settings → Upscaling.")
+        window = MagpieManager.get_detected_window(self.card.name)
+        if window:
+            return self.tr("Scales {0} (window class {1}) with the Magpie profile \"{2}\".").format(
+                window[0], window[1], MagpieManager.profile_name(self.card.name))
+        return self.tr("The Magpie profile is created when the game window appears on the next launch.")
+
+    def _magpie_auto_scale_options(self):
+        return {"fullscreen": self.tr("Fullscreen"), "windowed": self.tr("Windowed")}
+
+    def _toggle_magpie(self):
+        """Turn Magpie on or off for the game."""
+        self.card.magpie.enabled = not self.card.magpie.enabled
+        self._changed()
+
+    def _choose_magpie_profile(self):
+        """Offer Magpie's profiles to copy the scaling settings from."""
+        from magpie_manager import MagpieManager
+        profiles = MagpieManager.list_profiles()
+        current = self.card.magpie.base_profile
+        if current and current not in profiles:
+            profiles.append(current)
+        options = [(self.tr("Default profile"), "")] + [(profile, profile) for profile in profiles]
+
+        def chosen(value):
+            self.card.magpie.base_profile = value
+            self._changed()
+        self._show_choice(self.tr("Copy settings from"), options, current, chosen)
+
+    def _choose_magpie_auto_scale(self):
+        """Fullscreen or windowed auto scaling."""
+        options = [(text, value) for value, text in self._magpie_auto_scale_options().items()]
+
+        def chosen(value):
+            self.card.magpie.auto_scale = value
+            self._changed()
+        self._show_choice(self.tr("Auto scale"), options, self.card.magpie.auto_scale, chosen)
 
     def _launch_rows(self):
         """Advanced launch rows backed by the hidden advanced settings dialog."""
@@ -552,6 +608,15 @@ class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
             for attribute, value in values.items():
                 setattr(card, attribute, value)
             GameManager.update_game(game_name, card.to_dict())
+
+    def reload_metadata(self):
+        saved = GameManager.get_game(self.card.name)
+        if not saved:
+            return
+        for attribute in ("cover_path", "cover_source_url", "ogtitle"):
+            setattr(self.card, attribute, getattr(saved, attribute))
+        self._refresh_rows()
+        self._update_header()
 
     def _toggle_card_attr(self, attribute):
         """Flip a boolean card attribute."""

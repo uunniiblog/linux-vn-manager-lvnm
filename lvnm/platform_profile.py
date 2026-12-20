@@ -15,6 +15,7 @@ class Feature(Enum):
     NETWORK_ISOLATION = auto()
     GAMESCOPE = auto()
     RT_UPSCALER = auto()
+    MAGPIE = auto()
     STEAM_SHORTCUTS = auto()
     DESKTOP_SHORTCUTS = auto()
     TIMETRACKING = auto()
@@ -40,7 +41,7 @@ _COMMON_FEATURES = frozenset({
     Feature.GDRIVE,
 })
 
-WINDOWS_PROFILE = PlatformProfile("windows", _COMMON_FEATURES)
+WINDOWS_PROFILE = PlatformProfile("windows", _COMMON_FEATURES | frozenset({Feature.MAGPIE}))
 LINUX_PROFILE = PlatformProfile("linux", _COMMON_FEATURES | frozenset({
     Feature.PREFIXES,
     Feature.RUNNERS,

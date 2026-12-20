@@ -18,6 +18,25 @@ class RtUpscaler:
     parameters: str = ""
 
 @dataclass
+class MagpieSettings:
+    """Magpie Windows scaling through profiles LVNM writes for it."""
+    enabled: bool = False
+    # Magpie profile whose settings are copied, "" for Magpie's default profile
+    base_profile: str = ""
+    # "fullscreen" or "windowed"
+    auto_scale: str = "fullscreen"
+
+    @classmethod
+    def from_dict(cls, data: dict | None):
+        data = data or {}
+        auto_scale = str(data.get("auto_scale", "fullscreen"))
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            base_profile=str(data.get("base_profile", "")),
+            auto_scale=auto_scale if auto_scale in ("fullscreen", "windowed") else "fullscreen",
+        )
+
+@dataclass
 class Pc98Settings:
     model: str = ""
     base_clock: str = ""
@@ -98,7 +117,8 @@ class GameCard:
     dlloverride: Dict[str, str] = field(default_factory=dict)
     gamescope: GameScope = field(default_factory=GameScope)
     rtUpscaler: RtUpscaler = field(default_factory=RtUpscaler)
-    pc98: Pc98Settings = field(default_factory=Pc98Settings)
+    magpie: MagpieSettings = field(default_factory=MagpieSettings)
+    pc98:Pc98Settings = field(default_factory=Pc98Settings)
     update_date: str = datetime.today().strftime('%Y-%m-%d %H:%M:%S')
     label: str = ""
     pre_launch_args: str = ""
@@ -123,6 +143,8 @@ class GameCard:
         upsaler_data = temp_data.pop("rtUpscaler", {})
         upscaler = RtUpscaler(**upsaler_data)
 
+        magpie = MagpieSettings.from_dict(temp_data.pop("magpie", None))
+
         pc98_data = temp_data.pop("pc98", {})
         pc98 = Pc98Settings(**{key: value for key, value in pc98_data.items() if key in {item.name for item in fields(Pc98Settings)}})
 
@@ -139,7 +161,7 @@ class GameCard:
         valid_fields = {f.name for f in fields(cls)}
         temp_data = {k: v for k, v in temp_data.items() if k in valid_fields}
                 
-        card = cls(name=name, gamescope=gs, rtUpscaler=upscaler, pc98=pc98, savedata=savedata, **temp_data)
+        card = cls(name=name, gamescope=gs, rtUpscaler=upscaler, magpie=magpie, pc98=pc98, savedata=savedata, **temp_data)
         card.savedata_path = savedata.primary_path() or legacy_savedata_path
         return card
 

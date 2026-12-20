@@ -5,6 +5,10 @@ from ctypes import wintypes
 
 TH32CS_SNAPPROCESS = 0x00000002
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_SET_QUOTA = 0x0100
+PROCESS_TERMINATE = 0x0001
+JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
+ERROR_MORE_DATA = 234
 DWMWA_CLOAKED = 14
 ERROR_NO_MORE_FILES = 18
 
@@ -65,6 +69,8 @@ class Win32Api:
             ctypes.POINTER(wintypes.DWORD),
         ]
         self.user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        self.user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        self.user32.GetClassNameW.restype = ctypes.c_int
         self.user32.GetForegroundWindow.argtypes = []
         self.user32.GetForegroundWindow.restype = wintypes.HWND
         self.user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
@@ -95,6 +101,18 @@ class Win32Api:
         self.kernel32.CloseHandle.restype = wintypes.BOOL
         self.kernel32.GetTickCount64.argtypes = []
         self.kernel32.GetTickCount64.restype = ctypes.c_ulonglong
+        self.kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        self.kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        self.kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        self.kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        self.kernel32.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        self.kernel32.QueryInformationJobObject.restype = wintypes.BOOL
 
         if self.dwmapi is not None:
             self.dwmapi.DwmGetWindowAttribute.argtypes = [
@@ -146,6 +164,11 @@ class Win32Api:
             return ""
         buffer = ctypes.create_unicode_buffer(length + 1)
         copied = self.user32.GetWindowTextW(hwnd, buffer, len(buffer))
+        return buffer.value if copied > 0 else ""
+
+    def get_window_class(self, hwnd: int) -> str:
+        buffer = ctypes.create_unicode_buffer(256)
+        copied = self.user32.GetClassNameW(hwnd, buffer, len(buffer))
         return buffer.value if copied > 0 else ""
 
     def get_window_pid(self, hwnd: int) -> int:
@@ -211,6 +234,49 @@ class Win32Api:
             return buffer.value
         finally:
             self.kernel32.CloseHandle(process)
+
+    def create_job_for_process(self, pid: int) -> int | None:
+        """
+        Put a process in a new job object, so every process it starts afterwards joins the job too.
+        The job is not kill-on-close: closing the handle or LVNM leaves the game running.
+        """
+        job = self.kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        process = self.kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, int(pid))
+        if not process:
+            self.kernel32.CloseHandle(job)
+            return None
+        try:
+            if not self.kernel32.AssignProcessToJobObject(job, process):
+                self.kernel32.CloseHandle(job)
+                return None
+        finally:
+            self.kernel32.CloseHandle(process)
+        return int(job)
+
+    def get_job_pids(self, job: int) -> list[int]:
+        """PIDs of the processes currently in a job object."""
+        capacity = 64
+        while True:
+            # JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORD counts followed by ULONG_PTR pids
+            class ProcessIdList(ctypes.Structure):
+                _fields_ = [
+                    ("NumberOfAssignedProcesses", wintypes.DWORD),
+                    ("NumberOfProcessIdsInList", wintypes.DWORD),
+                    ("ProcessIdList", ctypes.c_size_t * capacity),
+                ]
+
+            info = ProcessIdList()
+            if self.kernel32.QueryInformationJobObject(job, JOB_OBJECT_BASIC_PROCESS_ID_LIST, ctypes.byref(info), ctypes.sizeof(info), None):
+                return [int(info.ProcessIdList[i]) for i in range(info.NumberOfProcessIdsInList)]
+            error = ctypes.get_last_error()
+            if error != ERROR_MORE_DATA or capacity >= 4096:
+                raise ctypes.WinError(error)
+            capacity = max(capacity * 2, int(info.NumberOfAssignedProcesses) + 8)
+
+    def close_handle(self, handle: int):
+        self.kernel32.CloseHandle(handle)
 
     def get_idle_seconds(self) -> float:
         info = LASTINPUTINFO()

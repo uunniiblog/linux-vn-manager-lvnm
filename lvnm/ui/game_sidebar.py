@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt, QTimer, QSize, QEvent
 from ui.timetracker_dialog import TimetrackerDialog
 from game_manager import GameManager
 from prefix_manager import PrefixManager
-from model.game_card import GameCard, GameScope, SavedataConfig
+from model.game_card import GameCard, GameScope, MagpieSettings, SavedataConfig
 from system_utils import SystemUtils
 from vndb_manager import VndbManager, VndbWorker
 from steamgrid_manager import SteamGridDbManager, SteamGridDbCoverWorker
@@ -288,6 +288,23 @@ class GameSidebar(QFrame):
 
         self.platform_ui.add_widget(form, self.gs_group, requires=Feature.GAMESCOPE)
 
+        # Magpie (Windows)
+        self.magpie_group = QGroupBox(self.tr("Magpie"))
+        self.magpie_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        magpie_form = QFormLayout(self.magpie_group)
+        self.magpie_enabled = QCheckBox(self.tr("Scale with Magpie"))
+        self.magpie_profile = QComboBox()
+        self.magpie_auto_scale = QComboBox()
+        self.magpie_auto_scale.addItem(self.tr("Fullscreen"), "fullscreen")
+        self.magpie_auto_scale.addItem(self.tr("Windowed"), "windowed")
+        self.magpie_info = QLabel()
+        self.magpie_info.setWordWrap(True)
+        magpie_form.addRow(self.magpie_enabled)
+        magpie_form.addRow(self.tr("Copy settings from:"), self.magpie_profile)
+        magpie_form.addRow(self.tr("Auto scale:"), self.magpie_auto_scale)
+        magpie_form.addRow(self.magpie_info)
+        self.platform_ui.add_widget(form, self.magpie_group, requires=Feature.MAGPIE)
+
         # Environment Variables
         self.env_group = QGroupBox(self.tr("Environment Variables"))
         self.env_layout = QVBoxLayout(self.env_group)
@@ -371,8 +388,10 @@ class GameSidebar(QFrame):
         for text_edit in (self.edit_path, self.edit_vndb, self.gs_params, self.upscale_params):
             text_edit.textEdited.connect(self._mark_text_edit_pending)
             text_edit.editingFinished.connect(self._finish_text_edit)
-        for checkbox in (self.gdrive_sync_checkbox, self.gs_enabled, self.upscale_enabled):
+        for checkbox in (self.gdrive_sync_checkbox, self.gs_enabled, self.upscale_enabled, self.magpie_enabled):
             checkbox.toggled.connect(self._schedule_autosave)
+        for combo in (self.magpie_profile, self.magpie_auto_scale):
+            combo.currentIndexChanged.connect(self._schedule_autosave)
         self.combo_prefix.currentTextChanged.connect(self._schedule_autosave)
 
     def resizeEvent(self, event):
@@ -548,6 +567,8 @@ class GameSidebar(QFrame):
         self.upscale_enabled.setChecked(config.RT_UPSCALING_INSTALLED and card.rtUpscaler.enabled == "true")
         self.upscale_params.setText(card.rtUpscaler.parameters)
 
+        self._fill_magpie(card.magpie, card.name)
+
         # Load Prefixes
         self.combo_prefix.blockSignals(True)
         self.combo_prefix.clear()
@@ -714,6 +735,8 @@ class GameSidebar(QFrame):
         # linux-rt-upscaler
         self.upscale_enabled.setChecked(config.RT_UPSCALING_INSTALLED and self.user_settings.get(config.USER_CONF_RT_UPSCALER_ENABLED, False))
         self.upscale_params.setText(self.user_settings.get(config.USER_CONF_RT_UPSCALER_PARAMS, ""))
+
+        self._fill_magpie(MagpieSettings(), "")
 
         # Reload Prefixes to an empty selection
         self.combo_prefix.blockSignals(True)
@@ -925,6 +948,14 @@ class GameSidebar(QFrame):
         # linux-rt-upscaler
         self.current_game.rtUpscaler.enabled = "true" if self.upscale_enabled.isChecked() else "false"
         self.current_game.rtUpscaler.parameters = self.upscale_params.text()
+
+        # Magpie: keep the stored values when the group isn't shown (Linux) or Magpie isn't set up
+        if self.platform.supports(Feature.MAGPIE) and self.magpie_enabled.isEnabled():
+            self.current_game.magpie = MagpieSettings(
+                enabled=self.magpie_enabled.isChecked(),
+                base_profile=self.magpie_profile.currentData() or "",
+                auto_scale=self.magpie_auto_scale.currentData() or "fullscreen",
+            )
 
         # Execute Save
         if is_new_game:
@@ -1198,6 +1229,37 @@ class GameSidebar(QFrame):
                 self.current_game.cover_path = game_card.cover_path
                 self.update_game_cover()
                 logger.info(f"Background metadata update complete for {game_name}")
+
+    def _fill_magpie(self, magpie, game_name):
+        """Show a game's Magpie settings, with the profiles currently in Magpie's config."""
+        if not self.platform.supports(Feature.MAGPIE):
+            return
+        from magpie_manager import MagpieManager
+        available = MagpieManager.is_configured()
+        widgets = (self.magpie_enabled, self.magpie_profile, self.magpie_auto_scale)
+        for widget in widgets:
+            widget.blockSignals(True)
+        self.magpie_profile.clear()
+        self.magpie_profile.addItem(self.tr("Default profile"), "")
+        profiles = MagpieManager.list_profiles() if available else []
+        if magpie.base_profile and magpie.base_profile not in profiles:
+            profiles.append(magpie.base_profile)
+        for profile in profiles:
+            self.magpie_profile.addItem(profile, profile)
+        self.magpie_profile.setCurrentIndex(max(0, self.magpie_profile.findData(magpie.base_profile)))
+        self.magpie_auto_scale.setCurrentIndex(max(0, self.magpie_auto_scale.findData(magpie.auto_scale)))
+        self.magpie_enabled.setChecked(available and magpie.enabled)
+        for widget in widgets:
+            widget.setEnabled(available)
+            widget.blockSignals(False)
+
+        window = MagpieManager.get_detected_window(game_name) if game_name else None
+        if not available:
+            self.magpie_info.setText(self.tr("Set the path to Magpie.exe in Settings."))
+        elif window:
+            self.magpie_info.setText(self.tr("Window: {0} (class {1})").format(window[0], window[1]))
+        else:
+            self.magpie_info.setText(self.tr("The Magpie profile is created when the game window appears on the next launch."))
 
     def update_game_cover(self):
         """Shows cover if it has, also show links if it has vndb id."""

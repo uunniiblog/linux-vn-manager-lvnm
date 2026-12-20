@@ -216,3 +216,6 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Windows SDL3 dll test
+lvnm/SDL3.dll

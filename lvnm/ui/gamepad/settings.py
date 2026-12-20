@@ -66,7 +66,7 @@ class GamepadSettings(GamepadSettingsPanel):
         categories = [("general", self.tr("General"), self._general_rows), ("appearance", self.tr("Appearance"), self._appearance_rows)]
         if wine:
             categories.append(("environment", self.tr("Environment Variables"), self._environment_rows))
-        if self.platform.supports(Feature.GAMESCOPE) or self.platform.supports(Feature.RT_UPSCALER):
+        if any(self.platform.supports(feature) for feature in (Feature.GAMESCOPE, Feature.RT_UPSCALER, Feature.MAGPIE)):
             categories.append(("upscaling", self.tr("Upscaling"), self._upscaling_rows))
         if wine:
             categories.append(("texthooker", self.tr("Texthooker"), self._texthooker_rows))
@@ -340,6 +340,14 @@ class GamepadSettings(GamepadSettingsPanel):
                           enabled=engine.upscaler_params.isEnabled,
                           description=self.tr("Pixels to cut from the top of the game window, e.g. a title bar."), sub=True),
                 self._row("action", self.tr("Open linux-rt-upscaler GUI"), None, engine._open_upscaler_gui, enabled=engine.upscaler_gui_btn.isEnabled),
+            ]
+        # Magpie
+        if self.platform.supports(Feature.MAGPIE):
+            rows += [
+                self.tr("Magpie"),
+                self._path_row(engine, self.tr("Magpie executable"), engine.magpie_edit, name_filter=self.tr("Executables (*.exe)"),
+                               description=self.tr("Games with Magpie enabled get an auto-scale profile in Magpie, and Magpie is started in the tray when they launch.")),
+                self._row("action", self.tr("Open Magpie"), None, engine._open_magpie),
             ]
         return rows
 

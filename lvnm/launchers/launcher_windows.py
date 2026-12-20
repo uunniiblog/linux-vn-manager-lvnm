@@ -6,7 +6,9 @@ from pathlib import Path
 
 from execution_manager import ExecutionManager
 from launchers.launcher_base_game import LauncherBaseGame
+from magpie_manager import MagpieManager
 from system_utils import SystemUtils
+from timetracker.windows_system_utils import WindowsSystemUtils
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +57,9 @@ class LauncherWindows(LauncherBaseGame):
         self.process = ExecutionManager.run_windows(
             self.cmd, self.env, wait=False, cwd=self.game_dir, log_callback=self._add_log_line, detached=not is_headless
         )
+        # Register the process tree to the timetracker follows launchers and similar,
+        WindowsSystemUtils.register_launch(self.launch_id, self.process.pid)
+        MagpieManager.apply_for_launch(self, Path(self.game.path).name, cmdline_hint=self.game.path)
 
         return True
 
@@ -69,19 +74,33 @@ class LauncherWindows(LauncherBaseGame):
         self._poll_for_window_and_execute(target_process, on_found, cmdline_hint=self.game.path, label="windows_pre_launch_script_wait")
 
     def is_running(self) -> bool:
-        return bool(self.process and self.process.poll() is None)
+        """Running while the started process or any process it started (a launcher's game) is alive."""
+        if not self.process:
+            return False
+        if self.process.poll() is None:
+            return True
+        if WindowsSystemUtils.get_launch_pids(self.launch_id):
+            return True
+        WindowsSystemUtils.unregister_launch(self.launch_id)
+        return False
 
     def stop(self, running_prefix_count: int = 1):
         if not self.is_running():
             return
-        try:
-            self.process.terminate()
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            logger.warning(f"Game '{self.name}' did not stop gracefully; killing it.")
-            self.process.kill()
-        except OSError as error:
-            logger.warning(f"Could not stop Windows game '{self.name}': {error}")
+        # Processes started by a launcher exe, which may outlive it
+        children = (WindowsSystemUtils.get_launch_pids(self.launch_id) or set()) - {self.process.pid}
+        if self.process.poll() is None:
+            try:
+                self.process.terminate()
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                logger.warning(f"Game '{self.name}' did not stop gracefully; killing it.")
+                self.process.kill()
+            except OSError as error:
+                logger.warning(f"Could not stop Windows game '{self.name}': {error}")
+        for pid in children:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        WindowsSystemUtils.unregister_launch(self.launch_id)
 
     def run_external_script(self, script_path: str):
         """Launch a Windows batch, PowerShell, or executable script."""

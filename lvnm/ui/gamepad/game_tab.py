@@ -1,5 +1,6 @@
 import logging
 import config
+import shiboken6
 from PySide6.QtCore import QPoint, QSettings, Qt, Signal
 from PySide6.QtWidgets import QMenu, QStackedWidget, QVBoxLayout, QWidget
 from game_manager import GameManager
@@ -273,7 +274,16 @@ class GamepadGameTab(QWidget):
             from ui.game_sidebar import GameSidebar
             self._sidebar_engine = GameSidebar(self)
             self._sidebar_engine.hide()
+            # Update cover after it finished DL
+            self._sidebar_engine.on_metadata_updated = self._new_game_metadata_updated
         return self._sidebar_engine
+
+    def _new_game_metadata_updated(self, name):
+        """Show the cover the hidden sidebar downloaded on the open detail page, and keep its autosave from writing the old one back."""
+        if self.detail is not None and shiboken6.isValid(self.detail) and self.detail.card.name == name:
+            self.detail.reload_metadata()
+        elif self.screen_stack.currentWidget() is self.library_page:
+            self.refresh_active_tab()
 
     def open_add_game(self, label=""):
         """Show the add game page for the given label."""

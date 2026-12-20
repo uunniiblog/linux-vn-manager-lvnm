@@ -24,7 +24,7 @@ from ui.savedata_config_dialog import SavedataConfigDialog
 from ui.sgdb_autocomplete import SgdbAutocompleteLineEdit
 from ui.timetracker_dialog import TimetrackerDialog
 from ui.vndb_autocomplete import VndbAutocompleteLineEdit
-from model.game_card import SavedataConfig
+from model.game_card import MagpieSettings, SavedataConfig
 from platform_profile import Feature
 from ui.cover_grid.game_actions import CoverGridGameActions
 
@@ -247,7 +247,7 @@ class CoverGridGameDetail(QWidget):
         self.sections.setTabVisible(self.SECTION_NAMES.index("Images"), not creating)
         platform = self.window().platform
         self.sections.setTabVisible(self.SECTION_NAMES.index("Environment"), platform.supports(Feature.WINE_CONFIGURATION))
-        self.sections.setTabVisible(self.SECTION_NAMES.index("Upscaling"), platform.supports(Feature.GAMESCOPE) or platform.supports(Feature.RT_UPSCALER))
+        self.sections.setTabVisible(self.SECTION_NAMES.index("Upscaling"), any(platform.supports(feature) for feature in (Feature.GAMESCOPE, Feature.RT_UPSCALER, Feature.MAGPIE)))
         self.pages.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.detail_layout.addWidget(self.pages)
 
@@ -483,9 +483,56 @@ class CoverGridGameDetail(QWidget):
             form.setRowVisible(widget, supported)
             widget.setEnabled(config.RT_UPSCALING_INSTALLED)
         form.setRowVisible(self.upscaler_missing, supported and not config.RT_UPSCALING_INSTALLED)
+        box.setVisible(self.window().platform.supports(Feature.GAMESCOPE) or supported)
         layout.addWidget(box)
+        layout.addWidget(self._build_magpie_box())
         layout.addStretch()
         return self._scroll_page(content)
+
+    def _build_magpie_box(self):
+        """Magpie options."""
+        box = QGroupBox(self.tr("Magpie"))
+        form = QFormLayout(box)
+        self.magpie_enabled = QCheckBox(self.tr("Scale with Magpie"))
+        self.magpie_profile = QComboBox()
+        self.magpie_auto_scale = QComboBox()
+        self.magpie_auto_scale.addItem(self.tr("Fullscreen"), "fullscreen")
+        self.magpie_auto_scale.addItem(self.tr("Windowed"), "windowed")
+        self.magpie_info = QLabel()
+        self.magpie_info.setWordWrap(True)
+        form.addRow(self.magpie_enabled)
+        form.addRow(self.tr("Copy settings from:"), self.magpie_profile)
+        form.addRow(self.tr("Auto scale:"), self.magpie_auto_scale)
+        form.addRow(self.magpie_info)
+
+        supported = self.window().platform.supports(Feature.MAGPIE)
+        box.setVisible(supported)
+        if not supported:
+            return box
+
+        from magpie_manager import MagpieManager
+        available = MagpieManager.is_configured()
+        magpie = self.card.magpie
+        self.magpie_profile.addItem(self.tr("Default profile"), "")
+        profiles = MagpieManager.list_profiles() if available else []
+        if magpie.base_profile and magpie.base_profile not in profiles:
+            profiles.append(magpie.base_profile)
+        for profile in profiles:
+            self.magpie_profile.addItem(profile, profile)
+        self.magpie_profile.setCurrentIndex(max(0, self.magpie_profile.findData(magpie.base_profile)))
+        self.magpie_auto_scale.setCurrentIndex(max(0, self.magpie_auto_scale.findData(magpie.auto_scale)))
+        self.magpie_enabled.setChecked(available and magpie.enabled)
+        for widget in (self.magpie_enabled, self.magpie_profile, self.magpie_auto_scale):
+            widget.setEnabled(available)
+
+        window = MagpieManager.get_detected_window(self.card.name) if self.card.name else None
+        if not available:
+            self.magpie_info.setText(self.tr("Set the path to Magpie.exe in Settings."))
+        elif window:
+            self.magpie_info.setText(self.tr("Window: {0} (class {1})").format(window[0], window[1]))
+        else:
+            self.magpie_info.setText(self.tr("The Magpie profile is created when the game window appears on the next launch."))
+        return box
 
     @staticmethod
     def _upscaler_tokens(parameters):
@@ -892,6 +939,13 @@ class CoverGridGameDetail(QWidget):
         self.card.gamescope.parameters = self.gamescope_params.text()
         self.card.rtUpscaler.enabled = "true" if self.upscaler_enabled.isChecked() else "false"
         self.card.rtUpscaler.parameters = self._compose_upscaler_parameters()
+        # Keep the stored Magpie values even when not available<
+        if self.magpie_enabled.isEnabled() and self.window().platform.supports(Feature.MAGPIE):
+            self.card.magpie = MagpieSettings(
+                enabled=self.magpie_enabled.isChecked(),
+                base_profile=self.magpie_profile.currentData() or "",
+                auto_scale=self.magpie_auto_scale.currentData() or "fullscreen",
+            )
         self.advanced_engine.accept()
         try:
             GameManager.update_game(self.original_name, self.card.to_dict())

@@ -83,6 +83,13 @@ class LauncherEmulatorGame(LauncherBaseGame):
             self.cmd, self.env, wait=False, cwd=self.game_dir, log_callback=self._add_log_line, detached=not is_headless
         )
 
+        if IS_WINDOWS:
+            from magpie_manager import MagpieManager
+            from timetracker.windows_system_utils import WindowsSystemUtils
+            # Follow processes the emulator starts, and scale its window with Magpie when enabled
+            WindowsSystemUtils.register_launch(self.launch_id, self.process.pid)
+            MagpieManager.apply_for_launch(self, os.path.basename(self.prefix_info["path"]), cmdline_hint=self.cmdline_hint)
+
         # Apply linux-rt-upscaler
         if not IS_WINDOWS and self.game.rtUpscaler.enabled == "true":
             self._launch_linux_rt_upscaler(os.path.basename(self.prefix_info["path"]), cmdline_hint=self.cmdline_hint)

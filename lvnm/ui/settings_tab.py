@@ -1,5 +1,6 @@
 import config
 import logging
+from pathlib import Path
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QComboBox, 
     QLabel, QGroupBox, QFormLayout,
@@ -110,7 +111,19 @@ class SettingsTab(SettingsPage):
         upscaler_layout.addWidget(self.upscaler_params)
         upscaler_layout.addWidget(self.upscaler_gui_btn)
         self.platform_ui.add_row(settings_layout, QLabel(self.tr("linux-rt-upscaler:")), upscaler_layout, requires=Feature.RT_UPSCALER)
-        
+
+        # Magpie
+        magpie_layout = QHBoxLayout()
+        self.magpie_edit = QLineEdit(self.user_settings.get(config.USER_CONF_MAGPIE_PATH, ""))
+        self.magpie_edit.setPlaceholderText(self.tr("Path to Magpie.exe"))
+        self.magpie_edit.setToolTip(self.tr("Games with Magpie enabled get an auto-scale profile in Magpie, and Magpie is started in the tray when they launch."))
+        self.magpie_btn = QPushButton(self.tr("Browse..."))
+        self.magpie_open_btn = QPushButton(self.tr("Open Magpie"))
+        magpie_layout.addWidget(self.magpie_edit)
+        magpie_layout.addWidget(self.magpie_btn)
+        magpie_layout.addWidget(self.magpie_open_btn)
+        self.platform_ui.add_row(settings_layout, QLabel(self.tr("Magpie:")), magpie_layout, requires=Feature.MAGPIE)
+
         # Global Env Variables
         env_label = QLabel(self.tr("Environment variables:"))
         self.manage_env_btn = QPushButton(self.tr("Manage Environment Variables"))
@@ -508,6 +521,9 @@ class SettingsTab(SettingsPage):
         self.upscaler_checkbox.stateChanged.connect(lambda s: self.save_setting(config.USER_CONF_RT_UPSCALER_ENABLED, bool(s)))
         self._bind_text_setting(self.upscaler_params, config.USER_CONF_RT_UPSCALER_PARAMS)
         self.upscaler_gui_btn.clicked.connect(self._open_upscaler_gui)
+        self._bind_text_setting(self.magpie_edit, config.USER_CONF_MAGPIE_PATH)
+        self.magpie_btn.clicked.connect(self.browse_magpie_path)
+        self.magpie_open_btn.clicked.connect(self._open_magpie)
         self.texthooker_btn.clicked.connect(self.browse_texthooker_path)
         self.texthooker_enable.stateChanged.connect(lambda s: self.save_nested_setting(config.USER_CONF_TEXTHOOKER, "enabled", bool(s)))
         self._bind_text_setting(self.texthooker_edit, "path", parent_key=config.USER_CONF_TEXTHOOKER)
@@ -531,6 +547,27 @@ class SettingsTab(SettingsPage):
             logger.error(f"Failed to open linux-rt-upscaler GUI: {error}")
             QMessageBox.warning(self, self.tr("Unable to Open GUI"),
                 self.tr("linux-rt-upscaler GUI could not be started:\n{}").format(error))
+
+    def browse_magpie_path(self):
+        """Pick Magpie.exe."""
+        path, _ = QFileDialog.getOpenFileName(self, self.tr("Select Magpie.exe"), self.magpie_edit.text(), self.tr("Magpie (Magpie.exe);;Executables (*.exe)"))
+        if path:
+            self.magpie_edit.setText(path)
+            self.flush_pending_text_settings()
+
+    def _open_magpie(self):
+        """Show Magpie's window, starting it if needed (a running Magpie brings its window up when started again)."""
+        from magpie_manager import MagpieManager
+        self.flush_pending_text_settings()
+        exe = MagpieManager.get_exe()
+        if not exe:
+            QMessageBox.warning(self, self.tr("Magpie"), self.tr("Set the path to Magpie.exe first."))
+            return
+        try:
+            ExecutionManager.run_windows([exe], SystemUtils.get_clean_env(), wait=False, cwd=str(Path(exe).parent))
+        except OSError as error:
+            logger.error(f"Failed to open Magpie: {error}")
+            QMessageBox.warning(self, self.tr("Magpie"), self.tr("Magpie could not be started:\n{}").format(error))
 
     def _connect_folder_signal(self, key, edit_widget, btn_widget):
         """Helper to bind signals without loop closure issues."""

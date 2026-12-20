@@ -8,7 +8,7 @@ from prefix_manager import PrefixManager
 from runner_manager import RunnerManagerInterface
 from pathlib import Path
 from dataclasses import asdict
-from model.game_card import GameCard, GameScope, SavedataConfig
+from model.game_card import GameCard, GameScope, MagpieSettings, SavedataConfig
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +99,8 @@ class GameManager:
             elif key == "rtUpscaler" and isinstance(value, dict):
                 for upscale_key, upscale_val in value.items():
                     setattr(current_card.rtUpscaler, upscale_key, upscale_val)
+            elif key == "magpie" and isinstance(value, dict):
+                current_card.magpie = MagpieSettings.from_dict({**asdict(current_card.magpie), **value})
             elif key == "savedata" and isinstance(value, dict):
                 current_card.savedata = SavedataConfig.from_dict(value)
                 current_card.savedata_path = current_card.savedata.primary_path()
