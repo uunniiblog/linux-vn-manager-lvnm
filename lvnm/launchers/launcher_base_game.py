@@ -124,18 +124,17 @@ class LauncherBaseGame(ABC):
 
     def _wait_for_process_then_run_script(self, script_path: str, target_process: str, cmdline_hint: str = None):
         """Calls _poll_for_window_and_execute to poll until the game window is opened then runs the script"""
-        from timetracker.utils_factory import get_desktop_utils
         from timetracker.x11_utils import X11Utils
 
         is_proton_wayland = self.env.get("PROTON_ENABLE_WAYLAND") == "1"
-        is_x11_utils = isinstance(get_desktop_utils(), X11Utils)
 
         def on_found(wid, title):
             if wid:
                 time.sleep(0.5)
             self.run_external_script(script_path)
 
-        fallback_check = self.is_running if (is_proton_wayland and is_x11_utils) else None
+        # X11 window tracking can't see Proton's Wayland windows: wait for the game process instead
+        fallback_check = (lambda utils: isinstance(utils, X11Utils) and self.is_running()) if is_proton_wayland else None
         self._poll_for_window_and_execute(target_process, on_found, cmdline_hint=cmdline_hint, fallback_check=fallback_check, label="pre_launch_script_wait")
 
     def _launch_linux_rt_upscaler(self, target_process: str, cmdline_hint: str = None):
@@ -159,32 +158,34 @@ class LauncherBaseGame(ABC):
 
     def _poll_for_window_and_execute(self, target_process: str, on_found, cmdline_hint: str = None, 
             max_attempts: int = 20, poll_interval: float = 2.0, fallback_check=None, label: str = "poll"):
-        """Spawns a background thread that polls  for a window owned by target_process, then calls on_found"""
+        """
+        Spawns a background thread that polls for a window owned by target_process, then calls on_found.
+        ``fallback_check(utils)`` returning True also counts as found, for windows the desktop utils can't see.
+        """
         from timetracker.system_utils import SystemUtils as TimeTrackUtils
         from timetracker.utils_factory import get_desktop_utils
 
-        utils = get_desktop_utils()
-
         def _poll():
+            # Created here so connecting to the desktop doesn't delay the game launch
+            utils = get_desktop_utils()
             for attempt in range(1, max_attempts + 1):
                 logger.info(f"{label}: Waiting for game process... attempt {attempt}/{max_attempts}")
 
-                if fallback_check:
-                    if fallback_check():
-                        logger.info(f"{label}: Fallback condition met after {attempt} attempt(s).")
-                        time.sleep(2)
-                        on_found(None, None)
-                        return
-                else:
-                    pids = TimeTrackUtils.get_pids_by_name(target_process, cmdline_hint=cmdline_hint)
-                    wid, title = utils.find_window_by_pid(pids, target_process) if pids else (None, None)
-                    # Launcher exes start the real game under another name: match any window whose process carries this launch's marker
-                    if not wid:
-                        wid, title = TimeTrackUtils.find_window_by_env(utils, config.LAUNCH_ID_ENV, self.launch_id, target_process, cmdline_hint)
-                    if wid and title:
-                        logger.info(f"{label}: Window detected '{title}' (WID: {wid}) after {attempt} attempt(s).")
-                        on_found(wid, title)
-                        return
+                if fallback_check and fallback_check(utils):
+                    logger.info(f"{label}: Fallback condition met after {attempt} attempt(s).")
+                    time.sleep(2)
+                    on_found(None, None)
+                    return
+
+                pids = TimeTrackUtils.get_pids_by_name(target_process, cmdline_hint=cmdline_hint)
+                wid, title = utils.find_window_by_pid(pids, target_process) if pids else (None, None)
+                # Launcher exes start the real game under another name: match any window whose process carries this launch's marker
+                if not wid:
+                    wid, title = TimeTrackUtils.find_window_by_env(utils, config.LAUNCH_ID_ENV, self.launch_id, target_process, cmdline_hint)
+                if wid and title:
+                    logger.info(f"{label}: Window detected '{title}' (WID: {wid}) after {attempt} attempt(s).")
+                    on_found(wid, title)
+                    return
 
                 time.sleep(poll_interval)
 

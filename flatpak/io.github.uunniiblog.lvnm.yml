@@ -276,6 +276,10 @@ modules:
     build-commands:
       - install -d /app/bin /app/share/lvnm /app/share/applications /app/share/metainfo /app/share/icons/hicolor/256x256/apps
       - cp -a lvnm/. /app/share/lvnm/
+      # /app is read-only at run time, so Python would recompile every module on each start: ship bytecode for the runtime's Python.
+      # Unchecked hashes because Flatpak resets source timestamps.
+      - find /app/share/lvnm -name __pycache__ -type d -prune -exec rm -rf {} +
+      - python3 -m compileall -q --invalidation-mode unchecked-hash /app/share/lvnm
       - test -f /app/share/lvnm/assets/gnome_extension/install.sh
       - test -f /app/share/lvnm/assets/gnome_extension/lvnm-window-tracker@linux-vn-manager-lvnm/metadata.json
       - test -f /app/share/lvnm/assets/gnome_extension/lvnm-window-tracker@linux-vn-manager-lvnm/extension.js

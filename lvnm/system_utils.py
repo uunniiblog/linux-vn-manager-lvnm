@@ -219,9 +219,7 @@ class SystemUtils:
             "upscale_version": SystemUtils._get_tool_version(upscale_path, env=clean_env) if bool(upscale_path) else None
         }
 
-        # Check all GStreamer packages
-        for pkg in SystemUtils.GSTREAMER_PACKAGES:
-            support["gstreamer_packages"][pkg] = SystemUtils._is_package_installed(pkg)
+        support["gstreamer_packages"] = SystemUtils._installed_packages(SystemUtils.GSTREAMER_PACKAGES)
 
         return support
 
@@ -269,54 +267,58 @@ class SystemUtils:
             return False
 
 
+    # Flatpak runtimes don't expose their packages through the host's package database: probe a representative plugin of each.
+    # The KDE runtime supplies base/good/bad and the optional codecs-extra extension supplies the restricted codecs.
+    GSTREAMER_FLATPAK_PLUGINS = {
+        "gstreamer": "coreelements",
+        "gst-plugins-base": "playback",
+        "gst-plugins-base-libs": "audioconvert",
+        "gst-plugins-good": "autodetect",
+        "gst-plugins-bad": "videoparsersbad",
+        "gst-plugins-bad-libs": "mpegtsdemux",
+        "gst-plugins-ugly": "x264",
+        "gst-plugin-pipewire": "pipewire",
+        "gst-libav": "libav",
+    }
+
     @staticmethod
-    def _is_package_installed(pkg_name: str, env=None) -> bool:
+    def _installed_packages(packages: list, env=None) -> dict:
+        """Returns {package: installed} with one command for all packages: each check costs seconds on slow CPUs."""
         if env is None:
             env = SystemUtils.get_clean_env()
         try:
-            # Flatpak runtimes do not expose their packages through the host's
-            # dpkg/rpm/pacman database.  Probe representative GStreamer
-            # plugins instead.  The KDE runtime supplies base/good/bad and the
-            # optional codecs-extra extension supplies the restricted codecs.
             if SystemUtils.get_runtime_type() == "flatpak":
-                plugin_for_package = {
-                    "gstreamer": "coreelements",
-                    "gst-plugins-base": "playback",
-                    "gst-plugins-base-libs": "audioconvert",
-                    "gst-plugins-good": "autodetect",
-                    "gst-plugins-bad": "videoparsersbad",
-                    "gst-plugins-bad-libs": "mpegtsdemux",
-                    "gst-plugins-ugly": "x264",
-                    "gst-plugin-pipewire": "pipewire",
-                    "gst-libav": "libav",
-                }
-                plugin = plugin_for_package.get(pkg_name)
-                if plugin and shutil.which("gst-inspect-1.0"):
-                    result = subprocess.run(
-                        ["gst-inspect-1.0", plugin],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        env=env,
-                    )
-                    return result.returncode == 0
-                return False
+                if not shutil.which("gst-inspect-1.0"):
+                    return {pkg: False for pkg in packages}
+                # Without arguments gst-inspect lists every plugin as "plugin:  feature: description"
+                output = subprocess.run(["gst-inspect-1.0"], capture_output=True, text=True, env=env).stdout
+                plugins = {line.split(":", 1)[0].strip() for line in output.splitlines() if ":" in line}
+                return {pkg: SystemUtils.GSTREAMER_FLATPAK_PLUGINS.get(pkg) in plugins for pkg in packages}
 
             if shutil.which("pacman"):
-                result = subprocess.run(["pacman", "-Qq", pkg_name], capture_output=True, env=env)
-                return result.returncode == 0
-            elif shutil.which("dpkg"):
-                result = subprocess.run(["dpkg", "-s", pkg_name], capture_output=True, env=env)
-                return result.returncode == 0
-            elif shutil.which("rpm"):
-                result = subprocess.run(["rpm", "-q", pkg_name], capture_output=True, env=env)
-                return result.returncode == 0
-        except Exception:
-            pass
-        return False
+                # Prints the installed ones; the missing ones only produce errors
+                installed = set(subprocess.run(["pacman", "-Qq", *packages], capture_output=True, text=True, env=env).stdout.split())
+                return {pkg: pkg in installed for pkg in packages}
+            if shutil.which("dpkg-query"):
+                output = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${Status}\\n", *packages], capture_output=True, text=True, env=env).stdout
+                installed = {line.split()[0] for line in output.splitlines() if line.endswith(" installed")}
+                return {pkg: pkg in installed for pkg in packages}
+            if shutil.which("rpm"):
+                output = subprocess.run(["rpm", "-q", "--qf", "%{NAME}\\n", *packages], capture_output=True, text=True, env=env).stdout
+                # Missing ones print "package <name> is not installed"
+                installed = {line for line in output.splitlines() if " " not in line}
+                return {pkg: pkg in installed for pkg in packages}
+        except Exception as e:
+            logger.debug(f"Package check failed: {e}")
+        return {pkg: False for pkg in packages}
 
     @staticmethod
     def print_diagnostic_report():
         """Helper to print a nicely formatted console report."""
+        # The report is only logged at debug level, and its checks run many slow commands
+        if not logger.isEnabledFor(logging.DEBUG):
+            return
+
         def run_diagnostic():
             logger.debug("="*50)
             logger.debug(" LVNM SYSTEM DIAGNOSTICS")

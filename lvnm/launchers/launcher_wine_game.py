@@ -68,6 +68,10 @@ class LauncherWineGame(LauncherBaseGame):
         
         if is_proton:
             self.is_proton = True
+            # Started from Steam, Proton's lsteamclient sets the game's LC_CTYPE to Steam's language, garbling Japanese text.
+            # Proton turns HOST_LC_ALL into LC_ALL, which wins over LC_CTYPE: keep the game's own locale
+            if self.is_steam and self.env.get("LANG"):
+                self.env["HOST_LC_ALL"] = self.env.get("LC_ALL") or self.env["LANG"]
             self.cmd = self._handle_proton(runner_path)
         else:
             self.is_proton = False
