@@ -180,6 +180,7 @@ class GamepadShell(QWidget):
             QMenu#gamepadLibraryMenu::item { padding: 12px 36px 12px 22px; border-radius: 8px; min-width: 300px; }
             QMenu#gamepadLibraryMenu::item:selected { background: #332e39; color: #c9a4ff; }
             QMenu#gamepadLibraryMenu::separator { height: 1px; background: #36333b; margin: 6px 10px; }
+            QMenu#gamepadContextMenu::item { padding: 6px 32px 6px 16px; }
             QWidget#gamepadAddGame { background: #171619; color: #f3f0f5; }
             QWidget#gamepadAddGame QLabel { background: transparent; }
             QLabel#gamepadPrefixName { color: #f3f0f5; font-size: 19px; }

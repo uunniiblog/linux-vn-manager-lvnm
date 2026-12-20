@@ -134,10 +134,12 @@ class GamepadGameTab(QWidget):
         if is_add_tile(card):
             return
         menu = QMenu(self)
+        menu.setObjectName("gamepadContextMenu")
         running = self.actions.process_manager.is_game_running(card.name)
         play_action = menu.addAction(self.tr("Stop") if running else self.tr("Play"))
         detail_action = menu.addAction(self.tr("Detail"))
         actions_menu = menu.addMenu(self.tr("Actions"))
+        actions_menu.setObjectName("gamepadContextMenu")
         action_callbacks = {}
 
         def add_action(text, callback):
