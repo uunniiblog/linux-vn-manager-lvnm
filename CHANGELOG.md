@@ -4,14 +4,15 @@ Notable changes for each release are listed below, newest first.
 
 ## [v0.6.3]
 - Added two new UI layouts to Settings -> Appearance:
-    - Gamepad: A full gamepad UI that should work with any controller and steam deck, the entire launcher is completly redesigned in this interface to look nicer in handhelds and couch TVs. Most of what was possible to do before should be possible to do with only a controller and virtual keyboard included. For SteamOS users this is meant to be used in desktop mode, for gaming mode you should still add the steam shortcut and launch the game directly there like until now.
-    - Grid: A grid layout for the games tab. All games will be in a resizable grid separated by categories, there is a new detailed page per game that replaces the sidebar.
+    - Gamepad: A full gamepad UI that should work with any controller and steam deck, uses SDL for controller support with hotswap, check the bottom left corner for controller detection. The entire launcher is completly redesigned in a new interface to look nicer in handhelds and couch TVs. Most of what was possible to do before should be possible to do with only a controller and the virtual keyboard included. For SteamOS users this is meant to be used in desktop mode, for gaming mode you should still add the steam shortcut and launch the game directly there like until now.
+    - Grid: A grid layout for the games tab. All games will be in a resizable grid separated by categories, there is a new detailed page per game that replaces the sidebar. It was a scrapped design for the gamepad UI, but I thought of adding it too for people that don't like the sidebar.
     - Sidebar: The same UI we had until now with the game list and sidebar. Still the default choice.
-- Changed timetracker to find pids of the game by a custom environemnt variable given at game launch, instead of process name like before. This will help to automatically timetrack games that go through a launcher, bat files, etc.
+- Changed timetracker to find pids of the game by a custom environemnt variable given at game launch, instead of process name like before. This will help to automatically timetrack games that go through a launcher, bat files, etc. Also modified in Windows to use the process tree.
 - Modified KWin script to take into account games that render at less than 100px at start, then get resized after so they can be tracked too.
 - Gaming mode gamescope session timetracking now tracks only the time the game is focused, won't count time in steam menus anymore.
 - More fixes to JP locale running through steam shortcut.
 - Updated linux-rt-upscaler in flatpak to version 1.2.0 now it has a crt filter!
+- Added magpie support for the Windows build, you can copy any of your existing profiles and creates temporal profiles to auto scale the game on launch.
 
 ## [v0.6.2]
 - Update libraries and dependencies used.
