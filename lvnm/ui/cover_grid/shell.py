@@ -176,6 +176,8 @@ class CoverGridShell(QWidget):
         self.settings_page = top_pages.index(self.tr("Settings"))
         sidebar_pages = [(label, [sub_label for sub_label, _factory in self.settings_subpages] if index == self.settings_page else []) for index, label in enumerate(top_pages)]
         self.sidebar = SidebarTree(sidebar_pages)
+        self.sidebar._items[1].setHidden(not platform.supports(Feature.PREFIXES))
+        self.sidebar._items[2].setHidden(not platform.supports(Feature.RUNNERS))
         self.sidebar.currentRowChanged.connect(self.on_sidebar_change)
         self.splitter.addWidget(self.sidebar)
 
@@ -330,6 +332,8 @@ class CoverGridShell(QWidget):
         if action in ("previous_tab", "next_tab"):
             offset = -1 if action == "previous_tab" else 1
             target = (self.sidebar.currentRow() + offset) % self.sidebar.count()
+            while self.sidebar._items[target].isHidden():
+                target = (target + offset) % self.sidebar.count()
             self.sidebar.setCurrentRow(target)
             return
 

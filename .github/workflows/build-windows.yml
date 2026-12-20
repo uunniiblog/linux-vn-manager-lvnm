@@ -15,6 +15,7 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
+      SDL_VERSION: "3.4.22"
 
     steps:
       - name: Checkout Code
@@ -36,6 +37,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-windows.txt
 
+      - name: Download SDL3
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/libsdl-org/SDL/releases/download/release-$env:SDL_VERSION/SDL3-$env:SDL_VERSION-win32-x64.zip" -OutFile sdl3.zip
+          Expand-Archive sdl3.zip -DestinationPath sdl3
+
       - name: Compile Translations
         shell: pwsh
         run: |
@@ -51,6 +58,7 @@ jobs:
             --paths lvnm `
             --add-data "lvnm/assets;assets" `
             --add-data "lvnm/locale;locale" `
+            --add-binary "sdl3/SDL3.dll;." `
             --hidden-import launchers.launcher_windows `
             --hidden-import timetracker.windows_system_utils `
             --hidden-import timetracker.windows_utils `
@@ -71,6 +79,9 @@ jobs:
           }
           if (!(Test-Path "dist/LVNM/_internal/locale/lvnm_en.qm")) {
             throw "Translations were not bundled"
+          }
+          if (!(Test-Path "dist/LVNM/_internal/SDL3.dll")) {
+            throw "SDL3 was not bundled"
           }
 
       - name: Smoke Test Executable

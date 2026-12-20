@@ -3,6 +3,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QAbstractButton, QApplication, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 from game_manager import GameManager
+from platform_profile import CURRENT_PLATFORM, Feature
 from ui.gamepad.game_tab import GamepadGameTab
 from ui.gamepad.hints import hint, SHELL_DEFAULT, SHELL_MENU
 from ui.gamepad.scaling import px, scale_style, zoom
@@ -17,6 +18,7 @@ class GamepadShell(QWidget):
     MIRROR_WINDOW = 0.1
     LIBRARY_PAGE = 0
     PREFIXES_PAGE = 1
+    RUNNERS_PAGE = 2
     SETTINGS_PAGE = 4
 
     def __init__(self, backend, parent=None):
@@ -66,6 +68,8 @@ class GamepadShell(QWidget):
             button.clicked.connect(lambda _checked=False, target=index: self.set_page(target))
             nav_row.addWidget(button)
             self.nav_buttons.append(button)
+        self.nav_buttons[self.PREFIXES_PAGE].setHidden(not CURRENT_PLATFORM.supports(Feature.PREFIXES))
+        self.nav_buttons[self.RUNNERS_PAGE].setHidden(not CURRENT_PLATFORM.supports(Feature.RUNNERS))
         nav_row.addStretch()
         bottom_layout.addLayout(nav_row)
         # Controller status, page status and button hints
@@ -441,6 +445,13 @@ class GamepadShell(QWidget):
             self._focus_content()
         self._refresh_chrome()
 
+    def _step_page(self, index, offset):
+        """Next section index in the offset direction, skipping the hidden sections."""
+        index = (index + offset) % len(self.nav_buttons)
+        while self.nav_buttons[index].isHidden():
+            index = (index + offset) % len(self.nav_buttons)
+        return index
+
     def _update_nav_cursor(self):
         """Highlight the section button under the controller cursor."""
         for index, button in enumerate(self.nav_buttons):
@@ -488,13 +499,13 @@ class GamepadShell(QWidget):
         # LB/RB cycle through the sections
         if action in ("previous_tab", "next_tab"):
             offset = -1 if action == "previous_tab" else 1
-            self.set_page((self.current_index + offset) % len(self.nav_buttons))
+            self.set_page(self._step_page(self.current_index, offset))
             return
         # While the section menu has focus, move along it, open a section or return to the page
         if self.nav_focused:
             if action in ("navigate_left", "navigate_right"):
                 offset = -1 if action == "navigate_left" else 1
-                self.nav_cursor = (self.nav_cursor + offset) % len(self.nav_buttons)
+                self.nav_cursor = self._step_page(self.nav_cursor, offset)
                 self._update_nav_cursor()
             elif action == "accept":
                 self.set_page(self.nav_cursor)

@@ -3,6 +3,7 @@ import config
 from PySide6.QtCore import QPoint, QSettings, Qt, Signal
 from PySide6.QtWidgets import QMenu, QStackedWidget, QVBoxLayout, QWidget
 from game_manager import GameManager
+from platform_profile import CURRENT_PLATFORM, Feature
 from prefix_manager import PrefixManager
 from settings_manager import SettingsManager
 from timetracker.log_manager import LogManager
@@ -153,7 +154,8 @@ class GamepadGameTab(QWidget):
             add_action(self.tr("Open texthooker"), lambda: self.actions.open_texthooker(card))
         actions_menu.addSeparator()
         add_action(self.tr("Desktop shortcut"), lambda: self.actions.desktop_shortcut(card))
-        add_action(self.tr("Steam shortcut"), lambda: self.actions.steam_shortcut(card))
+        if CURRENT_PLATFORM.supports(Feature.STEAM_SHORTCUTS):
+            add_action(self.tr("Steam shortcut"), lambda: self.actions.steam_shortcut(card))
         add_action(self.tr("Export"), lambda: self.actions.export(card))
         add_action(self.tr("Duplicate"), lambda: self.actions.duplicate(card))
         actions_menu.addSeparator()

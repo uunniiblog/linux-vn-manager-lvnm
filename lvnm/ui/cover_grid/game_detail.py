@@ -245,6 +245,9 @@ class CoverGridGameDetail(QWidget):
         self.wine_section = self.pages.count() - 1
         # Image management needs a saved game.
         self.sections.setTabVisible(self.SECTION_NAMES.index("Images"), not creating)
+        platform = self.window().platform
+        self.sections.setTabVisible(self.SECTION_NAMES.index("Environment"), platform.supports(Feature.WINE_CONFIGURATION))
+        self.sections.setTabVisible(self.SECTION_NAMES.index("Upscaling"), platform.supports(Feature.GAMESCOPE) or platform.supports(Feature.RT_UPSCALER))
         self.pages.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.detail_layout.addWidget(self.pages)
 
@@ -296,7 +299,7 @@ class CoverGridGameDetail(QWidget):
             (self.tr("Browse files"), lambda: self.actions.browse_files(self.card), ""),
             (self.tr("Open texthooker"), lambda: self.actions.open_texthooker(self.card), "wine"),
             (self.tr("Desktop shortcut"), lambda: self.actions.desktop_shortcut(self.card), ""),
-            (self.tr("Steam shortcut"), lambda: self.actions.steam_shortcut(self.card), ""),
+            (self.tr("Steam shortcut"), lambda: self.actions.steam_shortcut(self.card), "steam"),
             (self.tr("Export"), lambda: self.actions.export(self.card), ""),
             (self.tr("Duplicate"), lambda: self.actions.duplicate(self.card), ""),
             (self.tr("Delete"), lambda: self.actions.delete(self.card), "delete")
@@ -305,6 +308,8 @@ class CoverGridGameDetail(QWidget):
         self.action_buttons = []
         self.selected_action_index = 0
         for text, callback, kind in action_specs:
+            if kind == "steam" and not self.window().platform.supports(Feature.STEAM_SHORTCUTS):
+                continue
             button = QPushButton(text)
             button.setFocusPolicy(Qt.StrongFocus)
             button.setMinimumHeight(58)
@@ -471,6 +476,8 @@ class CoverGridGameDetail(QWidget):
         form.addRow(self.tr("Upscaler parameters:"), self.upscaler_params)
 
         # Always shown where the platform supports it, disabled while it is not installed.
+        form.setRowVisible(self.gamescope_enabled, self.window().platform.supports(Feature.GAMESCOPE))
+        form.setRowVisible(self.gamescope_params, self.window().platform.supports(Feature.GAMESCOPE))
         supported = self.window().platform.supports(Feature.RT_UPSCALER)
         for widget in (self.upscaler_enabled, self.upscaler_profile, self.upscaler_crop_top, self.upscaler_params):
             form.setRowVisible(widget, supported)

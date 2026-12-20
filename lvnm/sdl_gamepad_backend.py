@@ -1,7 +1,9 @@
 import ctypes
 import ctypes.util
 import logging
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 
@@ -114,9 +116,11 @@ class SDLGamepadBackend(QObject):
         self.error_changed.emit(message)
 
     def _load_sdl(self) -> bool:
+        # the Windows DLL ships in the app folder
+        app_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         for version, names in (
-            (3, ("SDL3", "libSDL3.so.0", "libSDL3.so")),
-            (2, ("SDL2", "libSDL2-2.0.so.0", "libSDL2.so")),
+            (3, ("SDL3", "libSDL3.so.0", "libSDL3.so", str(app_dir / "SDL3.dll"))),
+            (2, ("SDL2", "libSDL2-2.0.so.0", "libSDL2.so", str(app_dir / "SDL2.dll"))),
         ):
             # Direct soname loading is effectively instant. find_library can
             # invoke external tools and is slow in some AppImage environments,

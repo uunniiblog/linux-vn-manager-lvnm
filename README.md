@@ -14,7 +14,7 @@ Attempt at making a visual novel manager for linux. It doesn't really do anythin
  - Easy texthooking.
  - Create Steam shortcuts with covers for the Steam Deck.
  - Sync game savedata seamlessly between devices with Google Drive (check Save Data Management section for setup instructions).
- - PySide QT 6 interface.
+ - PySide QT 6 interface. Desktop and gamepad friendly interfaces.
 
 <div align="center">
 <table>

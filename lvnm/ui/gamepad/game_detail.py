@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 from game_manager import GameManager
-from platform_profile import Feature
+from platform_profile import CURRENT_PLATFORM, Feature
 from prefix_manager import PrefixManager
 from savedata_manager import SavedataManager
 from settings_manager import SettingsManager
@@ -120,14 +120,12 @@ class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
 
     def _category_definitions(self):
         """Categories shown on the left, with Wine Tools only for Wine and Proton games."""
-        categories = [
-            ("actions", self.tr("Play & Actions"), self._actions_rows),
-            ("general", self.tr("General"), self._general_rows),
-            ("environment", self.tr("Environment Variables"), self._environment_rows),
-            ("display", self.tr("Upscaling"), self._display_rows),
-            ("launch", self.tr("Advanced Settings"), self._launch_rows),
-            ("images", self.tr("Images"), self._images_rows),
-        ]
+        categories = [("actions", self.tr("Play & Actions"), self._actions_rows), ("general", self.tr("General"), self._general_rows)]
+        if CURRENT_PLATFORM.supports(Feature.WINE_CONFIGURATION):
+            categories.append(("environment", self.tr("Environment Variables"), self._environment_rows))
+        if CURRENT_PLATFORM.supports(Feature.GAMESCOPE) or CURRENT_PLATFORM.supports(Feature.RT_UPSCALER):
+            categories.append(("display", self.tr("Upscaling"), self._display_rows))
+        categories += [("launch", self.tr("Advanced Settings"), self._launch_rows), ("images", self.tr("Images"), self._images_rows)]
         if self._prefix_type() in ("wine", "proton"):
             categories.append(("wine", self.tr("Wine Tools"), self._wine_rows))
         return categories
@@ -146,7 +144,10 @@ class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
         rows += [
             self.tr("Shortcuts"),
             self._row("action", self.tr("Create desktop shortcut"), None, lambda: self._create_shortcut(self.actions.desktop_shortcut)),
-            self._row("action", self.tr("Add to Steam"), None, lambda: self._create_shortcut(self.actions.steam_shortcut)),
+        ]
+        if CURRENT_PLATFORM.supports(Feature.STEAM_SHORTCUTS):
+            rows.append(self._row("action", self.tr("Add to Steam"), None, lambda: self._create_shortcut(self.actions.steam_shortcut)))
+        rows += [
             self.tr("Manage"),
             self._row("action", self.tr("Export"), None, lambda: self.actions.export(self.card)),
             self._row("action", self.tr("Duplicate"), None, lambda: self.actions.duplicate(self.card)),
@@ -156,12 +157,15 @@ class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
 
     def _general_rows(self):
         """Rows for the name, executable, prefix, label, metadata and save data."""
-        return [
+        rows = [
             self._row("text", self.tr("Name"), lambda: self.card.name, lambda: self._edit_text(self.tr("Name"), self.card.name, self._set_name)),
             self._row("path", self.tr("Executable"), lambda: self.card.path,
                       lambda: self._choose_path(self.tr("Executable"), self.card.path, self._set_card_attr("path"), self.tr("Select Game Executable"))),
             self._row("choice", self.tr("Prefix"), lambda: self.card.prefix, self._choose_prefix),
-            self._row("action", self.tr("Create new prefix"), None, self._add_prefix, sub=True),
+        ]
+        if CURRENT_PLATFORM.supports(Feature.PREFIXES):
+            rows.append(self._row("action", self.tr("Create new prefix"), None, self._add_prefix, sub=True))
+        return rows + [
             self._row("choice", self.tr("Label"), lambda: self.card.label or self.tr("No label"), self._choose_label),
             self._row("action", self.tr("Create new label"), None, self._add_label, sub=True),
             self._metadata_row(),
@@ -189,16 +193,18 @@ class GamepadGameDetail(MetadataSearchMixin, GamepadSettingsPanel):
     def _display_rows(self):
         """Gamescope and linux-rt-upscaler rows."""
         gamescope_available = config.GAMESCOPE_INSTALLED
-        rows = [
-            self.tr("Gamescope"),
-            self._row("toggle", self.tr("Gamescope"), lambda: self.card.gamescope.enabled == "true", self._toggle_gamescope, enabled=gamescope_available,
-                      description="" if gamescope_available else self.tr("Gamescope is not installed.")),
-            self._row("text", self.tr("Gamescope parameters"), lambda: self.card.gamescope.parameters,
-                      lambda: self._edit_text(self.tr("Gamescope parameters"), self.card.gamescope.parameters, self._set_gamescope_parameters),
-                      enabled=gamescope_available),
-        ]
+        rows = []
+        if CURRENT_PLATFORM.supports(Feature.GAMESCOPE):
+            rows += [
+                self.tr("Gamescope"),
+                self._row("toggle", self.tr("Gamescope"), lambda: self.card.gamescope.enabled == "true", self._toggle_gamescope, enabled=gamescope_available,
+                          description="" if gamescope_available else self.tr("Gamescope is not installed.")),
+                self._row("text", self.tr("Gamescope parameters"), lambda: self.card.gamescope.parameters,
+                          lambda: self._edit_text(self.tr("Gamescope parameters"), self.card.gamescope.parameters, self._set_gamescope_parameters),
+                          enabled=gamescope_available),
+            ]
         # linux-rt-upscaler, only where supported
-        if self.advanced_engine.platform.supports(Feature.RT_UPSCALER):
+        if CURRENT_PLATFORM.supports(Feature.RT_UPSCALER):
             upscaler_available = config.RT_UPSCALING_INSTALLED
             rows += [
                 self.tr("linux-rt-upscaler"),
