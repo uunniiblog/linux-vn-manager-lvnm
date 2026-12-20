@@ -25,7 +25,7 @@ Attempt at making a visual novel manager for linux. It doesn't really do anythin
     </tr>
     <tr>
         <td width="33%"><a href=".github/images/lvnm2.jpg"><img src=".github/images/lvnm2.jpg" width="100%"></a></td>
-        <td width="33%"><a href=".github/images/settings.jpg"><img src=".github/images/settings.jpg" width="100%"></a></td>
+        <td width="33%"><a href=".github/images/settings.png"><img src=".github/images/settings.png" width="100%"></a></td>
         <td width="33%"><a href=".github/images/statistics.jpg"><img src=".github/images/statistics.jpg" width="100%"></a></td>
     </tr>
 </table>
