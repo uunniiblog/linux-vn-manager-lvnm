@@ -17,12 +17,16 @@ Attempt at making a visual novel manager for linux. It doesn't really do anythin
  - PySide QT 6 interface.
 
 <div align="center">
-<a href=".github/images/lvnm.jpg"><img src=".github/images/lvnm.jpg" width="75%"></a>
 <table>
     <tr>
-        <td><a href=".github/images/lvnm2.jpg"><img src=".github/images/lvnm2.jpg" width="100%"></a></td>
-        <td><a href=".github/images/settings.jpg"><img src=".github/images/settings.jpg" width="100%"></a></td>
-        <td><a href=".github/images/statistics.jpg"><img src=".github/images/statistics.jpg" width="100%"></a></td>
+        <td width="33%"><a href=".github/images/lvnm.jpg"><img src=".github/images/lvnm.jpg" width="100%"></a></td>
+        <td width="33%"><a href=".github/images/lvnm_gamepad.png"><img src=".github/images/lvnm_gamepad.png" width="100%"></a></td>
+        <td width="33%"><a href=".github/images/lvnm_grid.png"><img src=".github/images/lvnm_grid.png" width="100%"></a></td>
+    </tr>
+    <tr>
+        <td width="33%"><a href=".github/images/lvnm2.jpg"><img src=".github/images/lvnm2.jpg" width="100%"></a></td>
+        <td width="33%"><a href=".github/images/settings.jpg"><img src=".github/images/settings.jpg" width="100%"></a></td>
+        <td width="33%"><a href=".github/images/statistics.jpg"><img src=".github/images/statistics.jpg" width="100%"></a></td>
     </tr>
 </table>
 </div>
@@ -165,7 +169,7 @@ Current working desktops:
 - KDE 6: Fully working for both X11 and Wayland through KWIN queries.
 - GNOME 45+: Fully working for both X11 and Wayland through the LVNM Window Tracker GNOME Shell extension. Can be installed from settings tab. Otherwise fallbacks to x11/xwayland only.
 - Hyprland: Fully working for both Wayland and XWayland applications through Hyprland IPC sockets.
-- Gamescope session: In this case it will just count the time the game is open. If you minimize the game to go config controllers or other sections of Steam while game is running it will keep counting.
+- Gamescope session: Fully working, will stop counting time if you open any of the steam overlay while the game is running.
 - Xwayland: As a fallback it uses x11_utils (python-xlib) which should work in any x11 desktop or in wayland running games through xwayland. That means any game not purposefully running through the wayland driver should still work. If you run the game with gamescope you will need to use **--backend sdl** and **SDL_VIDEODRIVER=x11** environment variable for gamescope to run as x11 to be able to timetrack it.
 
 The tracking data is stored at **~/.local/share/lvnm/tracking/** as csv files with one line per session. If manual intervention is needed you can add/edit/delete lines there manually without issue. The info will be stored as the process name + file size in case the game has a dynamic title window, the name given in the application is changed or there are different games with same exe name like SiglusEngine.exe, etc.
@@ -225,9 +229,7 @@ To log in in a Steam Deck if you don't want to log in with your google's account
 
 
 ## Planned
-- New UI toggle for handheld/tv mode with controller support. I believe there isn't a pure pyside6 library to help with this though, so probably will take a while.
-- Native games and ~~emulators~~ (Emulators kinda works now): I want to get this working too at some point.
-- Any suggestion or bugs feel free to open an issue.
+- Mostly everything I had planned has been done at this point, any suggestion or bugs feel free to open an issue.
 
 ## Tools and Credits
 Tools used and inspiration:
