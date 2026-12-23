@@ -79,12 +79,15 @@ class ConsoleDialog(QDialog):
             self.current_callback = task["callback"]
             
             self.console.append(self.tr("\n>>> {}...").format(task['desc']))
+            logger.debug(f"Console task started: {task['desc']}")
 
             cmd = task["cmd"]
 
             try:
                 if isinstance(cmd, list):
-                    self.console.append(f"$ {shlex.join(str(part) for part in cmd)}")
+                    cmd_line = shlex.join(str(part) for part in cmd)
+                    self.console.append(f"$ {cmd_line}")
+                    logger.debug(f"Console task command: {cmd_line}")
                     qenv = QProcessEnvironment()
                     final_env = ExecutionManager._get_verbosity_env(task["env"])
                     for k, v in final_env.items():
@@ -164,15 +167,24 @@ class ConsoleDialog(QDialog):
         logger.error(f"console tasks ERROR: {error_msg} | exitCode={exit_code} | exitStatus={exit_status} | errorCode={error}")
         self._abort_queue(error_msg)
 
+    @staticmethod
+    def _log_process_output(stream, data):
+        """Output the dialog into the logger to help debugging error reports."""
+        for line in data.splitlines():
+            if line.strip():
+                logger.debug(f"[{stream}] {line}")
+
     def handle_stdout(self):
         data = self.process.readAllStandardOutput().data().decode(errors='replace').strip()
         if data:
+            self._log_process_output("stdout", data)
             self.console.append(data)
             self.console.verticalScrollBar().setValue(self.console.verticalScrollBar().maximum())
 
     def handle_stderr(self):
         data = self.process.readAllStandardError().data().decode(errors='replace').strip()
         if data:
+            self._log_process_output("stderr", data)
             self.console.append(data)
             self.console.verticalScrollBar().setValue(self.console.verticalScrollBar().maximum())
 
