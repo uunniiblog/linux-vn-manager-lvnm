@@ -8,7 +8,7 @@ import signal
 import threading
 import logging
 import config
-from PySide6.QtDBus import QDBusInterface, QDBusConnection
+from PySide6.QtDBus import QDBusInterface, QDBusConnection, QDBusServiceWatcher
 from PySide6.QtCore import QObject, Slot, QCoreApplication
 from timetracker.system_utils import SystemUtils as TimeTrackUtils
 from timetracker.desktop_utils_interface import DesktopUtilsInterface
@@ -85,6 +85,12 @@ class KwinNotifier(QObject):
         self.process_events()
         with self._lock:
             return dict(self.window_cache)
+
+    def clear(self):
+        """Forgets every window."""
+        with self._lock:
+            self.active_window_id = None
+            self.window_cache.clear()
 
 
 """
@@ -171,6 +177,11 @@ try {
     report("FATAL ERROR initial windowList enumeration: " + e);
 }
 
+// windowActivated only fires on changes, so report the window that is already focused
+if (workspace.activeWindow) {
+    callDBus("%(service)s", "%(path)s", "", "ActiveWindowChanged", "" + workspace.activeWindow.internalId);
+}
+
 try {
     workspace.windowAdded.connect(function(w) {
         report("windowAdded event fired");
@@ -242,6 +253,10 @@ class KdeUtils(DesktopUtilsInterface):
 
         self.start_event_stream()
 
+        # Watcher in case kwin crashes we load the script again
+        self._kwin_watcher = QDBusServiceWatcher("org.kde.KWin", self.bus, QDBusServiceWatcher.WatchForRegistration)
+        self._kwin_watcher.serviceRegistered.connect(self._on_kwin_restarted)
+
         atexit.register(self.shutdown)
         try:
             signal.signal(signal.SIGTERM, lambda signum, frame: self.handle_exit_signal())
@@ -250,16 +265,10 @@ class KdeUtils(DesktopUtilsInterface):
             pass
 
     def start_event_stream(self):
-        """Unloads zombie scripts, registers Python DBus endpoints, and runs JS script in KWin."""
+        """Registers Python DBus endpoints and runs JS script in KWin."""
         if not self.bus.isConnected():
             logger.error("Session DBus is not connected at all")
             return
-
-        # Explicitly unload any prior running instance of this script just in case
-        try:
-            self.kwin_iface.call("unloadScript", self.SCRIPT_NAME)
-        except Exception:
-            pass
 
         registered_service = self.bus.registerService(self._service_name)
         logger.debug(f"registerService({self._service_name}) -> {registered_service}")
@@ -274,6 +283,21 @@ class KdeUtils(DesktopUtilsInterface):
         if not registered_obj:
             logger.error(f"Failed to register {self._object_path} object: {self.bus.lastError().message()}")
             return
+
+        self._load_script()
+
+    def _on_kwin_restarted(self, _service):
+        logger.info("KWin restarted, reloading live window tracking script")
+        self.notifier.clear()
+        self._load_script()
+
+    def _load_script(self):
+        """Unloads zombie scripts and runs the JS script in KWin."""
+        # Explicitly unload any prior running instance of this script just in case
+        try:
+            self.kwin_iface.call("unloadScript", self.SCRIPT_NAME)
+        except Exception:
+            pass
 
         js_code = _KWIN_SCRIPT_JS % {"service": self._service_name, "path": self._object_path}
         temp_path = None
