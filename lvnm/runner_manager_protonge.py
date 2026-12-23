@@ -21,6 +21,10 @@ class RunnerManagerProtonGE(RunnerManagerInterface):
         path_val = self.user_settings.get(config.USER_CONF_PROTON_RUNNERS_PATH, config.PROTON_RUNNERS_DIR)
         return Path(path_val)
 
+    def runner_dir_missing(self) -> bool:
+        """True when the Proton runners directory does not exist (e.g. Steam not installed)."""
+        return not self.PROTON_RUNNER_DIR.is_dir()
+
     def get_runner_all_releases(self, page=1, per_page=30):
         """ Fetches all GE-Proton releases from GitHub """
         query_url = f"{self.API_URL}?page={page}&per_page={per_page}"
@@ -42,7 +46,14 @@ class RunnerManagerProtonGE(RunnerManagerInterface):
         """ Downloads the .tar.gz for the specific GE tag """
         tag = release_data['tag']
         logger.info(f"Preparing to download {tag}...")
-        
+
+        if self.runner_dir_missing():
+            logger.warning(f"Proton runners directory not found: {self.PROTON_RUNNER_DIR}")
+            raise RuntimeError(
+                f"Proton runners directory not found: {self.PROTON_RUNNER_DIR}. "
+                "Set an existing folder in Settings > Directories > Proton Runners Dir."
+            )
+
         # Fetch metadata to find asset URL
         url = f"{self.API_URL}/tags/{tag}"
         data = RunnerManagerInterface.fetch_json(url)

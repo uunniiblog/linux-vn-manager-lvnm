@@ -306,7 +306,11 @@ class GamepadRunners(QWidget):
         if entry is None:
             self.detail_title.setText(self.tr("Download"))
             source = "Kron4ek" if self.kind == "wine" else "GE-Proton"
-            self.detail_subtitle.setText(self.tr("Install a new {0} runner from the {1} releases on GitHub.").format(self._kind_name(), source))
+            subtitle = self.tr("Install a new {0} runner from the {1} releases on GitHub.").format(self._kind_name(), source)
+            missing = self._engine().missing_dir_message()
+            if missing:
+                subtitle += "\n\n⚠ " + missing
+            self.detail_subtitle.setText(subtitle)
             return
         self.detail_title.setText(f"{self._kind_name()} {entry['version']}" if entry["version"] else entry["folder"])
         self.detail_subtitle.setText(entry["folder"])
@@ -378,6 +382,11 @@ class GamepadRunners(QWidget):
     def _activate_row(self):
         """Open the download page, or move into the runner's actions."""
         if self.row_index == 0:
+            missing = self._engine().missing_dir_message()
+            if missing:
+                message_box.warning(self, self.tr("Folder not found"), missing)
+                self.setFocus(Qt.OtherFocusReason)
+                return
             self._open_download()
         else:
             self.pane = "detail"

@@ -129,6 +129,13 @@ class RunnerSubTab(QWidget):
         self._runners = []
         
         layout = QVBoxLayout(self)
+
+        # Warning shown when the runners folder is missing (e.g. Steam not installed for Proton)
+        self.missing_dir_label = QLabel()
+        self.missing_dir_label.setWordWrap(True)
+        self.missing_dir_label.setStyleSheet("color: #ff9800; font-weight: bold; margin-bottom: 5px;")
+        self.missing_dir_label.hide()
+        layout.addWidget(self.missing_dir_label)
         
         # GroupBox for installed runners
         self.group = QGroupBox(self.tr("Installed {} Runners").format(runner_type.capitalize()))
@@ -168,7 +175,29 @@ class RunnerSubTab(QWidget):
         
         self.refresh_list()
 
+    def missing_runner_dir(self):
+        """Proton runners folder if it does not exist, else None."""
+        if self.runner_type == "proton" and self.manager.runner_dir_missing():
+            return self.manager.PROTON_RUNNER_DIR
+        return None
+
+    def missing_dir_message(self):
+        """Warning text for a missing runners folder, or an empty string."""
+        missing = self.missing_runner_dir()
+        if not missing:
+            return ""
+        return self.tr(
+            "Proton runners folder not found: {path}\n"
+            "Steam may not be installed. Change it in Settings > Directories > Proton Runners Dir."
+        ).format(path=missing)
+
+    def _update_missing_dir_warning(self):
+        message = self.missing_dir_message()
+        self.missing_dir_label.setText(message)
+        self.missing_dir_label.setVisible(bool(message))
+
     def refresh_list(self):
+        self._update_missing_dir_warning()
         prefixes_data = PrefixManager.get_prefix_json()
         self._runners = RunnerManagerInterface.get_local_runners(self.base_dir, prefixes_data)
         self._populate_runners()
@@ -205,6 +234,10 @@ class RunnerSubTab(QWidget):
             self.list_widget.setCurrentRow(-1)
 
     def on_add(self):
+        message = self.missing_dir_message()
+        if message:
+            QMessageBox.warning(self, self.tr("Folder not found"), message)
+            return
         dialog = DownloadDialog(self.manager, self.runner_type, self)
         if dialog.exec():
             rel_data, arch = dialog.get_selection()
